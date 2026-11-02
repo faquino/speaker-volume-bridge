@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OAS Volume Bridge",
+  "mainBinaryName": "oas-volume-bridge",
+  "identifier": "io.github.faquino.oasvolumebridge",
+  "bundle": {
+    "targets": ["nsis"],
+    "resources": {
+      "distribution/direct-windows.json": null
+    }
+  }
+}

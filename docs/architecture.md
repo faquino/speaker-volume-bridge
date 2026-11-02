@@ -126,7 +126,8 @@ stateDiagram-v2
 
 Synchronization direction is explicit:
 
-- Two-way mode (default): Sonos confirmation maps back to local output.
+- Two-way mode (default): Sonos confirmation maps back to local output, unless the
+  observed local volume already maps to the confirmed speaker volume, ignoring the cap.
 - One-way mode: local output remains authoritative; local values are pushed to Sonos.
 
 Both modes still enforce local intent deduplication and Sonos confirmation authority.
@@ -474,7 +475,10 @@ Rapid callbacks replace a single pending volume while the runtime continues
 receiving input. Buffered callbacks are collapsed before dispatch. During a local
 gesture and for 500 ms after its latest change or completed write, speaker events
 cannot reverse local audio. A fresh read then reconciles the final speaker state,
-including independent speaker changes, mapping and caps. Mute changes supersede
+including independent speaker changes, mapping and caps. A speaker volume that the
+current local volume already maps to, ignoring the cap, leaves local volume
+unchanged, so curve rounding cannot snap a key press back; a local volume above
+the cap is still corrected. Mute changes supersede
 queued volume immediately. See [ADR 0024](decisions/0024-volume-gesture-settling.md).
 
 On macOS, reattachment removes the previous Core Audio listener set before

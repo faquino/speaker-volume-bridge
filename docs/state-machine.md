@@ -20,7 +20,8 @@ confirmation accepted by the coordinator clears pending intents. During a local
 gesture the coordinator defers speaker corrections until a fresh read after
 500 ms of settling. Local authority stays latched until that read returns, even
 if a notification branch runs first at the deadline. Accepted confirmations apply
-locally only in two-way mode.
+locally only in two-way mode. A confirmation that the observed local volume already
+maps to, ignoring the cap, keeps that local volume and applies only mute.
 
 Volume changes use a fixed 45 ms dispatch deadline while callbacks continue to
 arrive; only the newest pending volume is dispatched. Mute changes bypass the

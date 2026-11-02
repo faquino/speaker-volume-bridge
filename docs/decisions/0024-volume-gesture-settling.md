@@ -47,8 +47,9 @@ releasing sockets rather than accumulating detached listeners across reconnects.
 A dirty read window may require another GET pair. A fresh read batches older queued
 invalidations behind its starting revision, bounding redundant processing for a
 fixed queue. It does not infer atomic state across independent speaker actions.
-A safety cap or mapping quantization may still produce an intentional final local
-correction. One-way mode observes speaker state without applying it locally.
+A safety cap may still produce an intentional final local correction; mapping
+quantization alone no longer does (see below). One-way mode observes speaker state
+without applying it locally.
 
 The normal suite covers both select orders, accepted sockets with delayed handlers,
 handler completion reordering, sender replay/rollover/SID changes, notifications
@@ -87,3 +88,25 @@ and starting exponential network backoff. Pending input for the previous endpoin
 is discarded. Two-way mode applies the speaker baseline to the new output;
 one-way mode sends the new output's local state. Actual disappearance, unreadable
 state or failed attachment still enters bounded recovery.
+
+## Quantized confirmations keep the observed local volume
+
+A mapping that is not one-to-one gives several local volumes the same speaker
+volume, and the reverse mapping returns only one of them. With the default
+piecewise curve, local 30 and 31 both map to speaker 9, which maps back to 31.
+Two-way mode applied that reverse value on every accepted confirmation, including
+the final read after settling. A single volume-down step from 31 to 30 left the
+speaker at 9 and was then snapped back to 31, so slow key presses could not move
+past such values. Startup and every runtime restart corrected local volume the
+same way.
+
+A confirmation now carries the local volume observed with it. When that volume
+already maps to the confirmed speaker volume, ignoring the cap, the local volume
+is kept and only mute is applied. A different speaker volume, or an output that
+cannot be observed, still maps back through the curve. Because the comparison
+ignores the cap, a local volume above the cap is still corrected to it.
+
+The coordinator regression replays slow key presses on the default curve and
+fails when the confirmation ignores the observed volume. Synchronizer tests cover
+the kept range, mute, a differing speaker volume, a missing observation and the
+cap correction.

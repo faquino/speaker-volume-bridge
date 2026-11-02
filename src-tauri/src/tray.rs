@@ -439,7 +439,11 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
         return;
     };
     let connection = connection_state(&snapshot.status);
-    let status = format!("State: {}", connection_label(connection));
+    let status = if matches!(snapshot.status, UiStatus::SessionPaused) {
+        crate::session_gate::PAUSED_MESSAGE.to_owned()
+    } else {
+        format!("State: {}", connection_label(connection))
+    };
     let speaker = speaker_label(snapshot.sonos_name.as_deref(), snapshot.sonos_volume);
     let tooltip = format!(
         "Speaker Volume Bridge\n{status}\n{speaker}\nLocal: {}",
@@ -486,7 +490,8 @@ fn connection_state(status: &UiStatus) -> ConnectionState {
         | UiStatus::LocalAudioUnavailable
         | UiStatus::UnsupportedLocalDevice
         | UiStatus::ConfigurationRequired
-        | UiStatus::Error => ConnectionState::Disconnected,
+        | UiStatus::Error
+        | UiStatus::SessionPaused => ConnectionState::Disconnected,
     }
 }
 

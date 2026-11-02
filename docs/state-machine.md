@@ -125,3 +125,11 @@ Healthy unchanged macOS outputs retain their listeners on unrelated topology
 notifications. Successful output changes reconcile within the existing speaker
 session, without connection backoff. Pending input from the former output is
 discarded. Only actual attachment/read failures trigger recovery. See ADR 0024.
+
+On Windows, `SessionPaused` sits outside the synchronization states. It is entered
+when another session owns the console (fast user switching) or no session is
+attached, and also at startup inside a background session. Entering it stops the
+current runtime generation, and the Night Mode worker skips its ticks. A save while
+paused does not start a runtime. Returning to the console starts a fresh
+generation at `Connecting` and reconciles Night Mode immediately. See
+[ADR 0901](decisions/0901-session-gated-runtime.md).

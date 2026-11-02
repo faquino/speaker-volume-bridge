@@ -1,5 +1,23 @@
 # Hardware verification matrix
 
+## Windows fast user switching session gate, 2026-11-02 (fork, ADR 0901)
+
+| Check | Automated coverage | Manual reproduction | Result |
+| --- | --- | --- | --- |
+| Only the console session drives the speaker | `session_gate` tests: `should_run` truth table. The production supervisor, using mock session observations, stops once and restarts once (generation 1 → 0 → 2) across console → background → failed query → console, and requests Night Mode reconciliation. A launch inside a background session never starts a runtime. A save while paused stays paused. The real Night Mode worker publishes nothing while paused and resumes afterwards. | Sign in to two local accounts with the app running in both, two-way mode on, and different mapping curves or caps. Change volume in the active session, then switch users and change volume again. Verify the speaker volume no longer pumps to 0 or to the cap. The background instance shows "Paused: another user session is active" in Settings and the tray, and the active one stays Connected. Configure different Night Mode schedules in each account and verify that only the active session's schedule is applied. Switch back and verify synchronization resumes within about 2 seconds. Also check a launch while the account is in the background (autostart after switching). A locked console that no one has switched away from keeps synchronizing. | Native acceptance pending |
+
+Each regression test fails against a faulty variant of the code:
+- Restarting on every console observation fails the exactly-once test.
+- Deferring the first probe to the polling loop fails the background-launch test
+  and the exactly-once trace.
+- Removing the Night Mode tick check fails the worker test.
+
+Coverage limits: CI substitutes the Win32 session queries with scripted
+observations. Through the Wry-only `AppState::start_runtime`, CI covers only the
+shared guard, not a real runtime restart. Remote Desktop sessions are expected to
+stay paused, and that is not exercised. Manual speaker commands from a paused
+session are not gated.
+
 ## Local volume settling regression, 2026-10-12
 
 Before the fix, native observation captured repeated output callbacks and volume

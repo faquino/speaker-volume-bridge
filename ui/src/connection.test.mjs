@@ -27,3 +27,7 @@ test('setup and unavailable runtime states are disconnected', () => {
     assert.equal(connectionLabel(status), 'Disconnected');
   }
 });
+
+test('a background Windows session shows the paused label', () => {
+  assert.equal(connectionLabel('sessionPaused'), 'Paused: another user session is active');
+});

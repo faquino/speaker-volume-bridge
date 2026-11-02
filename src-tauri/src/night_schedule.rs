@@ -185,6 +185,9 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
                 return;
             }
             let gate = state.speaker_gate.lock().await;
+            if crate::session_gate::paused(&app) {
+                continue; // Another Windows session owns the speaker (ADR 0901).
+            }
             let Ok(mut configuration) = state.configuration.lock().map(|c| c.clone()) else {
                 continue;
             };

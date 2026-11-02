@@ -1,8 +1,8 @@
 //! Adapter-agnostic synchronization state machine.
 
 use speaker_volume_bridge_domain::{
-    ConfirmedSonosState, LocalAudioState, LocalOrigin, MappingError, MuteState, PendingIntent,
-    SonosVolume, SuppressionDecision, SyncState, VolumeMapping,
+    ConfirmedSonosState, LocalAudioState, LocalOrigin, MappingError, MuteState, NormalizedVolume,
+    PendingIntent, SonosVolume, SuppressionDecision, SyncState, VolumeMapping,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,6 +22,8 @@ pub enum SyncEvent {
         volume: SonosVolume,
         muted: MuteState,
         source: SonosObservationSource,
+        /// Local volume read with this confirmation, when the output can be observed.
+        observed_local: Option<NormalizedVolume>,
         at_ms: u64,
     },
     ConnectionLost,
@@ -105,9 +107,10 @@ impl Synchronizer {
             SyncEvent::SonosConfirmed {
                 volume,
                 muted,
+                observed_local,
                 at_ms,
                 ..
-            } => self.handle_confirmed(volume, muted, at_ms),
+            } => self.handle_confirmed(volume, muted, observed_local, at_ms),
         }
     }
 
@@ -142,6 +145,7 @@ impl Synchronizer {
         &mut self,
         volume: SonosVolume,
         muted: MuteState,
+        observed_local: Option<NormalizedVolume>,
         at_ms: u64,
     ) -> Result<Vec<Effect>, MappingError> {
         let revision = self.confirmed.map_or(1, |last| last.revision + 1);
@@ -156,12 +160,28 @@ impl Synchronizer {
         self.state = SyncState::Synchronized;
         if self.two_way_synchronization {
             Ok(vec![Effect::ApplyLocal(LocalAudioState {
-                volume: self.mapping.to_local(volume)?,
+                volume: self.local_volume_for(volume, observed_local)?,
                 muted,
             })])
         } else {
             Ok(vec![])
         }
+    }
+
+    /// Several local volumes can share one speaker volume. Keep an observed local
+    /// volume that already maps to the confirmed one, so the reverse mapping cannot
+    /// snap a local step back. The cap is ignored here, so cap corrections still apply.
+    fn local_volume_for(
+        &self,
+        confirmed: SonosVolume,
+        observed_local: Option<NormalizedVolume>,
+    ) -> Result<NormalizedVolume, MappingError> {
+        if let Some(observed) = observed_local
+            && self.mapping.to_sonos(observed, SonosVolume::MAX)? == confirmed
+        {
+            return Ok(observed);
+        }
+        self.mapping.to_local(confirmed)
     }
 
     pub fn classify_expected_local_callback(
@@ -237,6 +257,7 @@ mod tests {
                                     volume: s(24),
                                     muted: MuteState(true),
                                     source,
+                                    observed_local: None,
                                     at_ms: 1,
                                 })
                                 .unwrap();
@@ -285,11 +306,72 @@ mod tests {
                 volume: s(24),
                 muted: MuteState(false),
                 source: SonosObservationSource::ExplicitRead,
+                observed_local: None,
                 at_ms: 1,
             })
             .unwrap();
         assert_eq!(effects, vec![Effect::ApplyLocal(local(24))]);
         assert_eq!(machine.state(), SyncState::Synchronized);
+    }
+    #[test]
+    fn confirmation_keeps_an_observed_local_volume_that_already_maps_to_it() {
+        // Local 18 to 21 all map to speaker 5, which maps back to local 20.
+        let mut machine = Synchronizer::new(
+            VolumeMapping::Piecewise {
+                points: [(0, 0), (20, 5), (40, 12), (100, 55)]
+                    .into_iter()
+                    .map(
+                        |(local, sonos)| speaker_volume_bridge_domain::MappingPoint {
+                            local: v(local),
+                            sonos: s(sonos),
+                        },
+                    )
+                    .collect(),
+            },
+            s(55),
+            true,
+            true,
+            false,
+        )
+        .unwrap();
+        let mut confirm = |volume, muted, observed_local: Option<u8>| {
+            machine
+                .handle(SyncEvent::SonosConfirmed {
+                    volume: s(volume),
+                    muted: MuteState(muted),
+                    source: SonosObservationSource::ExplicitRead,
+                    observed_local: observed_local.map(v),
+                    at_ms: 1,
+                })
+                .unwrap()
+        };
+        let apply = |volume, muted| {
+            vec![Effect::ApplyLocal(LocalAudioState {
+                volume: v(volume),
+                muted: MuteState(muted),
+            })]
+        };
+        assert_eq!(confirm(5, false, Some(18)), apply(18, false));
+        // Mute still follows the speaker while the local volume is kept.
+        assert_eq!(confirm(5, true, Some(21)), apply(21, true));
+        // A different speaker volume, or no observation, maps back as before.
+        assert_eq!(confirm(5, false, Some(24)), apply(20, false));
+        assert_eq!(confirm(5, false, None), apply(20, false));
+    }
+    #[test]
+    fn cap_correction_still_applies_to_an_observed_local_volume() {
+        let mut machine =
+            Synchronizer::new(VolumeMapping::Linear, s(55), true, true, false).unwrap();
+        let effects = machine
+            .handle(SyncEvent::SonosConfirmed {
+                volume: s(55),
+                muted: MuteState(false),
+                source: SonosObservationSource::ExplicitRead,
+                observed_local: Some(v(80)),
+                at_ms: 1,
+            })
+            .unwrap();
+        assert_eq!(effects, vec![Effect::ApplyLocal(local(55))]);
     }
     #[test]
     fn local_user_write_is_pending_and_capped() {
@@ -356,6 +438,7 @@ mod tests {
                 volume: s(35),
                 muted: MuteState(false),
                 source: SonosObservationSource::Event,
+                observed_local: None,
                 at_ms: 2,
             })
             .unwrap();
@@ -383,6 +466,7 @@ mod tests {
                 volume: s(35),
                 muted: MuteState(false),
                 source: SonosObservationSource::Event,
+                observed_local: None,
                 at_ms: 2,
             })
             .unwrap();

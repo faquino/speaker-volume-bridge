@@ -218,6 +218,7 @@ impl<S: SonosPort, A: LocalAudioPort> Coordinator<S, A> {
                 volume,
                 muted,
                 source,
+                observed_local: baseline.map(|state| state.volume),
                 at_ms: now_ms(),
             })
             .await;
@@ -250,6 +251,7 @@ impl<S: SonosPort, A: LocalAudioPort> Coordinator<S, A> {
             volume,
             muted,
             source: SonosObservationSource::Event,
+            observed_local: baseline.map(|state| state.volume),
             at_ms: now_ms(),
         })
         .await?;
@@ -418,6 +420,18 @@ mod tests {
             Ok(())
         }
     }
+    /// A local output whose current state can be read back, like the native adapters.
+    struct ObservedAudio(Arc<Mutex<LocalAudioState>>);
+    #[async_trait]
+    impl LocalAudioPort for ObservedAudio {
+        async fn apply(&self, state: LocalAudioState) -> Result<(), IntegrationError> {
+            *self.0.lock().unwrap() = state;
+            Ok(())
+        }
+        async fn observe(&self) -> Result<Option<LocalAudioState>, IntegrationError> {
+            Ok(Some(*self.0.lock().unwrap()))
+        }
+    }
     fn volume(value: u8) -> SonosVolume {
         SonosVolume::new(value).unwrap()
     }
@@ -426,6 +440,63 @@ mod tests {
             volume: NormalizedVolume::new(value).unwrap(),
             muted: MuteState(muted),
         }
+    }
+    /// The shipped default curve, where several local volumes share one speaker volume.
+    fn default_curve() -> VolumeMapping {
+        VolumeMapping::Piecewise {
+            points: [(0, 0), (20, 5), (40, 12), (60, 23), (80, 40), (100, 55)]
+                .into_iter()
+                .map(
+                    |(local, sonos)| speaker_volume_bridge_domain::MappingPoint {
+                        local: NormalizedVolume::new(local).unwrap(),
+                        sonos: volume(sonos),
+                    },
+                )
+                .collect(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn regression_quantized_confirmation_does_not_snap_local_volume_back() {
+        // Local 30 maps to speaker 9, and speaker 9 maps back to local 31.
+        let speaker = Arc::new(Mutex::new((volume(9), MuteState(false))));
+        let output = Arc::new(Mutex::new(local(30, false)));
+        let mut coordinator = Coordinator::new(
+            Synchronizer::new(default_curve(), volume(55), true, true, false).unwrap(),
+            Sonos(Arc::clone(&speaker)),
+            ObservedAudio(Arc::clone(&output)),
+            SynchronizationPolicy::default(),
+        );
+        // Startup, and every runtime restart such as a session switch, starts here.
+        coordinator.reconcile_startup().await.unwrap();
+        assert_eq!(*output.lock().unwrap(), local(30, false));
+        // Slow volume-down key presses, each settling before the next one.
+        for (pressed, speaker_volume) in [(28, 8), (26, 7), (24, 6)] {
+            *output.lock().unwrap() = local(pressed, false);
+            coordinator
+                .on_local_event(local(pressed, false), LocalOrigin::User, false)
+                .await
+                .unwrap();
+            coordinator.run_local_once().await.unwrap();
+            coordinator.finish_local_adjustment().await.unwrap();
+            assert_eq!(speaker.lock().unwrap().0, volume(speaker_volume));
+            assert_eq!(*output.lock().unwrap(), local(pressed, false));
+            // A later notification of the same speaker volume does not revert it either.
+            assert!(
+                coordinator
+                    .on_sonos_event(volume(speaker_volume), MuteState(false))
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(*output.lock().unwrap(), local(pressed, false));
+        }
+        // A real speaker-side change still maps back through the curve, mute included.
+        *speaker.lock().unwrap() = (volume(12), MuteState(true));
+        coordinator
+            .on_sonos_event(volume(12), MuteState(true))
+            .await
+            .unwrap();
+        assert_eq!(*output.lock().unwrap(), local(40, true));
     }
 
     #[tokio::test(start_paused = true)]

@@ -4,9 +4,11 @@
 
 | Check | Automated coverage | Manual reproduction | Result |
 | --- | --- | --- | --- |
-| A slow volume step that shares the speaker volume is not reverted | Coordinator regression on the default piecewise curve: startup at local 30 with speaker 9, then slow steps to 28, 26 and 24, each through dispatch, settling and the final read, followed by a same-value speaker notification. Local volume stays at each step; a real speaker change to 12 still maps to 40 with mute. Synchronizer tests cover the kept range, mute, a differing speaker volume, a missing observation and the cap correction. | Two-way mode on, default curve. Press volume down about once every 2 seconds from 40 down to 10, then up again. Every press moves the output by one step and none bounces back. Change the speaker volume from the Sonos app and verify the output follows. | Fixed in CI; native acceptance pending |
+| A slow volume step that shares the speaker volume is not reverted | Coordinator regression on the default piecewise curve: startup at local 30 with speaker 9, then slow steps to 28, 26 and 24, each through dispatch, settling and the final read, followed by a same-value speaker notification. Local volume stays at each step; a real speaker change to 12 still maps to 40 with mute. Synchronizer tests cover the kept range, mute, a differing speaker volume, a missing observation and the cap correction. | Two-way mode on, default curve. Press volume down about once every 2 seconds from 40 down to 10, then up again. Every press moves the output by one step and none bounces back. Change the speaker volume from the Sonos app and verify the output follows. | Fixed in CI. Native check passed 2026-11-02 on Windows 11 with a fixed USB output and the `ui-demo` loopback speaker: slow presses down and up no longer bounce. Not yet checked against a real Sonos speaker. |
 
-Before the fix the regression fails at startup: local 30 is corrected to 31.
+Before the fix the regression fails at startup: local 30 is corrected to 31. Before
+the fix, the same native setup bounced near 30% (30 to 28 and back to 30) and slow
+presses could not get past it.
 
 ## Windows fast user switching session gate, 2026-11-02 (fork, ADR 0901)
 

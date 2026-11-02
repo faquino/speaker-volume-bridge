@@ -1067,6 +1067,7 @@ fn status_name(status: &UiStatus) -> &'static str {
         UiStatus::UnsupportedLocalDevice => "unsupported_local_device",
         UiStatus::ConfigurationRequired => "configuration_required",
         UiStatus::Error => "error",
+        UiStatus::SessionPaused => "session_paused",
     }
 }
 

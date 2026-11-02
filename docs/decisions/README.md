@@ -37,3 +37,10 @@ This folder stores decision records. Keep one record per important design choice
 - [0024-volume-gesture-settling](0024-volume-gesture-settling.md)
 
 - [0025-tray-settings-navigation](0025-tray-settings-navigation.md)
+
+## Fork decisions
+
+Records that exist only in this fork. They are numbered from 0900 so they never
+collide with upstream records.
+
+- [0901-session-gated-runtime](0901-session-gated-runtime.md)

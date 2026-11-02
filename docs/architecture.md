@@ -89,6 +89,15 @@ flowchart LR
   P --> K
 ```
 
+On Windows, a session gate (`src-tauri/src/session_gate.rs`) sits in front of this
+lifecycle. It is installed before the first restart, polls the process session
+against the active console session every 2 seconds, and acts only on edges. When
+the console belongs to another session, it stops the current generation without
+quitting, resets the snapshot generation, publishes `SessionPaused`, and blocks
+`start_runtime` and the Night Mode ticks. When this session owns the console
+again, it starts a new generation. This is a stopgap until a machine-wide service
+exists. See [ADR 0901](decisions/0901-session-gated-runtime.md).
+
 ## State and direction behavior
 
 There are three related layers of state:

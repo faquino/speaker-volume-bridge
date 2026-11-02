@@ -22,6 +22,7 @@ pub enum UiStatus {
     UnsupportedLocalDevice,
     ConfigurationRequired,
     Error,
+    SessionPaused,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -95,6 +96,7 @@ impl AppState {
         if self
             .schedule_stopped
             .load(std::sync::atomic::Ordering::Relaxed)
+            || crate::session_gate::paused(&app)
         {
             return;
         }
@@ -103,6 +105,10 @@ impl AppState {
         };
         self.runtime
             .restart(configuration, Arc::clone(&self.snapshot), app);
+    }
+    /// Stops the current generation without ending the app (ADR 0901).
+    pub fn pause_runtime(&self) {
+        self.runtime.stop();
     }
     pub fn stop_runtime(&self) {
         self.schedule_stopped

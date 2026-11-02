@@ -52,7 +52,7 @@ url.workspace = true
 windows-core = "0.62.2"
 winreg = "0.56"
 dunce = "1"
-windows = { workspace = true, features = ["ApplicationModel", "Data_Xml_Dom", "UI_Notifications", "Win32_System_Power", "Win32_Globalization", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_UI_Notifications", "Win32_System_Com", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
+windows = { workspace = true, features = ["ApplicationModel", "Data_Xml_Dom", "UI_Notifications", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_Threading","Win32_Globalization", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_UI_Notifications", "Win32_System_Com", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-plugin-updater = { version = "=2.10.0", optional = true }

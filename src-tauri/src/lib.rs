@@ -12,6 +12,7 @@ mod night_schedule;
 mod runtime;
 mod schedule_notifications;
 mod schedule_wake;
+mod session_gate;
 mod state;
 mod tray;
 mod updates;
@@ -179,6 +180,8 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             schedule_notifications::install(app.handle());
             #[cfg(windows)]
             schedule_notifications::install_windows(app.handle());
+            #[cfg(windows)]
+            session_gate::install(app.handle());
             app.state::<AppState>().start_runtime(app.handle().clone());
             night_schedule::start(app.handle().clone());
             #[cfg(all(target_os = "macos", feature = "native-updater-acceptance"))]

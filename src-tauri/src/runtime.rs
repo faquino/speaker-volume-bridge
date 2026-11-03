@@ -5,8 +5,8 @@
 
 use crate::{
     config::AppConfiguration,
+    host::SyncHost,
     state::{UiSnapshot, UiStatus},
-    tray,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,6 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
     net::UdpSocket,
     sync::watch,
@@ -294,11 +293,11 @@ impl RuntimeManager {
             let _ = shutdown.send(true);
         }
     }
-    pub fn restart(
+    pub fn restart<H: SyncHost>(
         &self,
         configuration: AppConfiguration,
         snapshot: Arc<Mutex<UiSnapshot>>,
-        app: AppHandle,
+        app: H,
     ) {
         if let Ok(mut active) = self.active.lock() {
             if let Some(shutdown) = active.take() {
@@ -324,10 +323,10 @@ impl RuntimeManager {
     }
 }
 
-async fn run_supervisor(
+async fn run_supervisor<H: SyncHost>(
     configuration: AppConfiguration,
     snapshot: Arc<Mutex<UiSnapshot>>,
-    app: AppHandle,
+    app: H,
     generation: u64,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -389,10 +388,10 @@ async fn run_supervisor(
 }
 
 #[allow(clippy::too_many_lines)] // This select loop owns one session's complete lifecycle.
-async fn run_session(
+async fn run_session<H: SyncHost>(
     configuration: &AppConfiguration,
     snapshot: &Arc<Mutex<UiSnapshot>>,
-    app: &AppHandle,
+    app: &H,
     generation: u64,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Result<(), RuntimeError> {
@@ -535,9 +534,9 @@ async fn run_session(
                 if current_generation && notification.settings_changed
                     && (notification.sequence.is_none() || notification.sequence != last_settings_sequence) {
                     last_settings_sequence = notification.sequence;
-                    app.state::<crate::state::AppState>().schedule_refresh.store(true, std::sync::atomic::Ordering::Relaxed);
+                    app.app_state().schedule_refresh.store(true, std::sync::atomic::Ordering::Relaxed);
                     let _ = app.emit("speaker-settings-changed", ());
-                    tray::refresh_speaker_controls(app);
+                    app.refresh_speaker_controls();
                 }
                 process_session_notification(&mut listener, &mut coordinator, audio.as_ref(), notification,
                     SessionDelivery { subscribed: subscription.is_some(), fallback_polling: configuration.fallback_polling },
@@ -591,7 +590,7 @@ async fn run_session(
                     |confirmed, local, status| update_snapshot(snapshot, app, generation, status,
                         Some(SnapshotValues { name: &speaker_name, sonos_volume: Some(confirmed.volume.get()), local_volume: Some(local.volume.get()), muted: Some(confirmed.muted.0) }))).await?;
                 let _ = app.emit("speaker-settings-changed", ());
-                tray::refresh_speaker_controls(app);
+                app.refresh_speaker_controls();
                 health_at = Instant::now() + if subscription.is_some() { Duration::from_secs(5) } else { Duration::from_secs(1) };
             }
         }
@@ -1019,9 +1018,9 @@ struct SnapshotValues<'a> {
     muted: Option<bool>,
 }
 
-fn update_snapshot(
+fn update_snapshot<H: SyncHost>(
     snapshot: &Arc<Mutex<UiSnapshot>>,
-    app: &AppHandle,
+    app: &H,
     generation: u64,
     status: UiStatus,
     values: Option<SnapshotValues<'_>>,
@@ -1051,7 +1050,7 @@ fn update_snapshot(
     if let Some(updated) = updated {
         let _ = app.emit("runtime-status-changed", updated);
     }
-    tray::refresh(app);
+    app.refresh_tray();
 }
 
 fn status_name(status: &UiStatus) -> &'static str {

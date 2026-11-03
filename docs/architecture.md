@@ -66,7 +66,10 @@ and vertical resizing.
 - `src-tauri`: composition root.
   - reads validated settings,
   - owns runtime lifecycle and tray status snapshots,
-  - hosts command surface for frontend actions.
+  - hosts command surface for frontend actions,
+  - exposes `SyncHost` (`host.rs`): the runtime supervisor and the Night Mode worker
+    reach events, shared state, the tray, the session gate and notifications only
+    through it, so they do not depend on a Tauri app handle.
 
 ## Runtime lifecycle
 

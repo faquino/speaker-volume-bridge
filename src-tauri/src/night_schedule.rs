@@ -1,6 +1,6 @@
 //! Shell adapter for the single global schedule. The write gate also guards
 //! configuration mutations and manual Night Mode commands, not volume traffic.
-use crate::{config::AppConfiguration, runtime, state::AppState, tray};
+use crate::{config::AppConfiguration, host::SyncHost, runtime, state::AppState};
 use async_trait::async_trait;
 use jiff::{Timestamp, tz::TimeZone};
 use serde::Serialize;
@@ -10,7 +10,6 @@ use speaker_volume_bridge_integration::night_mode::{
 };
 use speaker_volume_bridge_sonos::{FeatureAvailability, SonosClient, SonosDevice};
 use std::{sync::atomic::Ordering, time::Duration};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 pub use speaker_volume_bridge_integration::night_mode::{LOCK_MESSAGE, LOUDNESS_LOCK_MESSAGE};
 #[derive(Clone, Debug, Default, Serialize)]
@@ -169,7 +168,7 @@ async fn reconcile_scheduled_loudness(
     None
 }
 #[allow(clippy::too_many_lines)] // One worker owns the selected speaker schedule lifecycle.
-pub fn start<R: Runtime>(app: AppHandle<R>) {
+pub fn start<H: SyncHost>(app: H) {
     tauri::async_runtime::spawn(async move {
         let mut controller = NightModeController::default();
         let mut previous_zone = String::new();
@@ -180,12 +179,12 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
         let mut recovering = false;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let state = app.state::<AppState>();
+            let state = app.app_state();
             if state.schedule_stopped.load(Ordering::Relaxed) {
                 return;
             }
             let gate = state.speaker_gate.lock().await;
-            if crate::session_gate::paused(&app) {
+            if app.session_paused() {
                 continue; // Another Windows session owns the speaker (ADR 0901).
             }
             let Ok(mut configuration) = state.configuration.lock().map(|c| c.clone()) else {
@@ -235,7 +234,7 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
                 {
                     match port(&configuration).await {
                         Some(port) => {
-                            reconcile_scheduled_loudness(&state, &mut configuration, &port, false)
+                            reconcile_scheduled_loudness(state, &mut configuration, &port, false)
                                 .await
                         }
                         None => Some(
@@ -291,8 +290,7 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
                 .step(&port, window.active, reconcile || recovering)
                 .await;
             let loudness_error =
-                reconcile_scheduled_loudness(&state, &mut configuration, &port, window.active)
-                    .await;
+                reconcile_scheduled_loudness(state, &mut configuration, &port, window.active).await;
             recovering = false;
             status.supported = matches!(result.reading, NightModeReading::Supported(_));
             status.message = result
@@ -326,8 +324,7 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
                 .notify_night_mode_schedule_transitions
                 .enabled()
             {
-                status.notifications_blocked =
-                    !crate::schedule_notifications::permitted(&app, false).await;
+                status.notifications_blocked = !app.notifications_permitted(false).await;
                 let _gate = state.speaker_gate.lock().await;
                 let current = state.configuration.lock().map(|c| c.clone()).ok();
                 if !current.as_ref().is_some_and(|c| {
@@ -353,8 +350,7 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
                             next: next.as_deref(),
                         },
                     );
-                    crate::schedule_notifications::send(
-                        &app,
+                    app.notify(
                         if active {
                             "Night Mode schedule started"
                         } else {
@@ -367,12 +363,12 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
             }
             publish(&app, status);
             let _ = app.emit("speaker-settings-changed", ());
-            tray::refresh_speaker_controls(&app);
+            app.refresh_speaker_controls();
         }
     });
 }
-fn publish<R: Runtime>(app: &AppHandle<R>, status: ScheduleStatus) {
-    if let Ok(mut current) = app.state::<AppState>().schedule_status.lock() {
+fn publish<H: SyncHost>(app: &H, status: ScheduleStatus) {
+    if let Ok(mut current) = app.app_state().schedule_status.lock() {
         *current = status.clone();
     }
     let _ = app.emit("night-schedule-changed", status);
@@ -434,8 +430,8 @@ pub async fn apply_saved(
     }
     Ok((result.notification, port.device.friendly_name))
 }
-pub async fn notify_saved<R: Runtime>(
-    app: &AppHandle<R>,
+pub async fn notify_saved<H: SyncHost>(
+    app: &H,
     configuration: &AppConfiguration,
     transition: Option<bool>,
     speaker: &str,
@@ -449,8 +445,8 @@ pub async fn notify_saved<R: Runtime>(
     {
         return;
     }
-    let permitted = crate::schedule_notifications::permitted(app, false).await;
-    let state = app.state::<AppState>();
+    let permitted = app.notifications_permitted(false).await;
+    let state = app.app_state();
     let _gate = state.speaker_gate.lock().await;
     if !state.configuration.lock().is_ok_and(|current| {
         current.selected_sonos_id == configuration.selected_sonos_id
@@ -464,8 +460,7 @@ pub async fn notify_saved<R: Runtime>(
         status.notifications_blocked = !permitted;
     }
     if permitted {
-        crate::schedule_notifications::send(
-            app,
+        app.notify(
             if active {
                 "Night Mode schedule started"
             } else {

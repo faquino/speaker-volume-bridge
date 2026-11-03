@@ -368,13 +368,22 @@ Record results with short pass/fail notes only:
 
 | Criterion | LocalService | SYSTEM | Notes |
 | --- | --- | --- | --- |
-| G1 | | | |
-| G2 | | | |
-| G3 (A / B) | | | |
-| G4 | | | |
-| G5 | | | |
-| G6 (rule / no rule) | | | |
-| G7 | | | |
+| G1 | Pass | Not run | Session 0 lists the same render endpoints as both user sessions. |
+| G2 | Pass | Not run | The write and restore succeed and echo as `Application`. The Windows endpoint volume does not attenuate the optical output, so the step is not audible on the speaker; the speaker volume has to be set over the network, which is what the app does. |
+| G3 (A / B) | Pass / Pass | Not run | Every volume and mute key press in both sessions arrives as `User`, with the same millisecond timestamp as the reference probe. |
+| G4 | Pass | Not run | Unplug: `NOTPRESENT` within 1 s, and Windows moves the default output to another device. `current_state` keeps returning the last value instead of an error. Replug on the same port: `ACTIVE`, and `User` events resume. |
+| G5 | Pass | Not run | Survives user switches, a sign-out and sign-in, and about 6 minutes of modern standby. During standby the process keeps running throttled (60 s gaps). The console session briefly reads as `0xFFFFFFFF` during a switch. |
+| G6 (rule / no rule) | Pass / Pass | Not run | With the rule, every change from the Sonos app arrives as a NOTIFY. Without it, no connection arrives at all, and polling follows every change. |
+| G7 | Pass | Not run | The default output is machine-wide and session 0 follows it. The service still requires a fixed output, because an unplug moves the default to another device. |
+
+Recorded 2026-11-02 on the target PC: Windows 11, USB optical interface, Sonos
+Ray on the same LAN, two local accounts. An earlier run on a development PC with
+a display-audio output also passed G1, G3, G4, G5 and G7.
+
+Decision: **Go with LocalService**, a mandatory fixed output, and an
+installer-managed inbound firewall rule. No USB watcher is needed for a replug on
+the same port; the app's Fixed controller kept synchronizing across an unplug
+and replug without restarting its session.
 
 ## 8. Cleanup
 

@@ -1,10 +1,10 @@
 use crate::{
     config::{AppConfiguration, ConfigStore},
+    host::SyncHost,
     runtime::RuntimeManager,
 };
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
-use tauri::AppHandle;
 use tracing_appender::non_blocking::WorkerGuard;
 
 #[allow(dead_code)] // The shell exposes the full status vocabulary before runtime wiring.
@@ -92,11 +92,11 @@ impl AppState {
             snapshot.status = UiStatus::Connecting;
         }
     }
-    pub fn start_runtime(&self, app: AppHandle) {
+    pub fn start_runtime<H: SyncHost>(&self, app: H) {
         if self
             .schedule_stopped
             .load(std::sync::atomic::Ordering::Relaxed)
-            || crate::session_gate::paused(&app)
+            || app.session_paused()
         {
             return;
         }

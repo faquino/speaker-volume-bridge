@@ -5,6 +5,7 @@ mod config;
 #[cfg(any(test, feature = "ui-demo"))]
 mod demo;
 mod distribution;
+mod host;
 mod logging;
 #[cfg(all(target_os = "macos", feature = "native-updater-acceptance"))]
 mod native_updater_acceptance;

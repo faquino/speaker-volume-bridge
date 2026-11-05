@@ -114,6 +114,8 @@ type Snapshot = {
   sonosVolume: number | null;
   localVolume: number | null;
   muted: boolean | null;
+  // Fork: set by a client of machine-wide synchronization; sent back on save.
+  configurationRevision?: number;
 };
 type DiscoveredSonos = { id: string; friendlyName: string; location: string };
 type AudioOutput = { id: string; name: string; writableVolume: boolean };
@@ -177,6 +179,10 @@ const userWrites = new UserWrites();
 const liveStatus = new LiveStatus<Snapshot>(refreshRuntimeStatus);
 let refreshRunning = false;
 let refreshAgain = false;
+// Fork: the configuration revision the settings form was rendered from, and
+// whether a change from elsewhere arrived while the form was busy.
+let renderedRevision: number | undefined;
+let configurationStale = false;
 let currentNotice = '';
 let appVersion = 'Loading…';
 let updateStatus: UpdateStatus = {
@@ -343,6 +349,7 @@ function render(nextSnapshot: Snapshot): void {
   if (sliders.active || scheduleDraft.painting !== null) return;
   captureScheduleView(app);
   snapshot = nextSnapshot;
+  renderedRevision = nextSnapshot.configurationRevision;
   refreshScheduleView();
   const c = nextSnapshot.configuration;
   const speakerName = nextSnapshot.sonosName ?? 'No speaker selected';
@@ -842,7 +849,7 @@ async function saveConfiguration(configuration: Configuration, revision: number)
   let saved = false;
   try {
     const nextSnapshot = await userWrites.run(() =>
-      invoke<Snapshot>('save_configuration', { configuration }),
+      invoke<Snapshot>('save_configuration', { configuration, baseRevision: renderedRevision }),
     );
     if (revision !== saveRevision) return;
     render(nextSnapshot);
@@ -852,8 +859,38 @@ async function saveConfiguration(configuration: Configuration, revision: number)
     if (revision === saveRevision) notice(`Could not save: ${String(error)}`);
   } finally {
     pendingWrites--;
-    if (saved) void refreshAllSettings();
+    if (saved || configurationStale) {
+      configurationStale = false;
+      void refreshAllSettings();
+    }
   }
+}
+
+// Fork: machine-wide settings changed from another account or the service.
+// Redraw from the tray's mirror at once, unless the form is in use.
+async function refreshConfiguration(): Promise<void> {
+  const busy = () =>
+    scheduleDraft.painting !== null ||
+    sliders.active ||
+    saveTimeout !== undefined ||
+    pendingWrites > 0;
+  if (!snapshot || busy()) {
+    configurationStale = true;
+    return;
+  }
+  const next = await invoke<Snapshot>('get_snapshot').catch(() => null);
+  if (!next || !snapshot || busy()) {
+    configurationStale = true;
+    return;
+  }
+  render({
+    ...next,
+    status: snapshot.status,
+    sonosName: snapshot.sonosName,
+    sonosVolume: snapshot.sonosVolume,
+    localVolume: snapshot.localVolume,
+    muted: snapshot.muted,
+  });
 }
 
 async function testVolume(): Promise<void> {
@@ -1142,7 +1179,7 @@ if (isTauri()) {
     notice('Live speaker updates are unavailable. Reopen settings to refresh.');
   });
   // Fork: machine-wide settings can change from another account or the service.
-  void listen('configuration-changed', () => void refreshAllSettings()).catch(() => undefined);
+  void listen('configuration-changed', () => void refreshConfiguration()).catch(() => undefined);
 }
 
 function scheduleNotice(message: string): void {

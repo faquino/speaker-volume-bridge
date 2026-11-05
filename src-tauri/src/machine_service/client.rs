@@ -69,16 +69,36 @@ struct Outgoing {
     op: String,
     args: Value,
     base_revision: Option<u64>,
-    reply: oneshot::Sender<Result<Value, String>>,
+    reply: oneshot::Sender<Result<Reply, String>>,
+}
+
+/// A service result, with the configuration revision it reflects when it
+/// changed the configuration.
+struct Reply {
+    value: Value,
+    revision: Option<u64>,
 }
 
 impl Client {
     pub async fn request(&self, op: &str, args: Value) -> Result<Value, String> {
+        self.request_with(op, args, None)
+            .await
+            .map(|reply| reply.value)
+    }
+
+    /// `base_revision` overrides this tray's own: the settings window sends
+    /// the revision of the configuration it shows.
+    async fn request_with(
+        &self,
+        op: &str,
+        args: Value,
+        base_revision: Option<u64>,
+    ) -> Result<Reply, String> {
         if !self.connected.load(Ordering::SeqCst) {
             return Err(SERVICE_UNAVAILABLE.into());
         }
-        let base_revision =
-            (access(op) == Some(Access::Configure)).then(|| self.revision.load(Ordering::SeqCst));
+        let base_revision = (access(op) == Some(Access::Configure))
+            .then(|| base_revision.unwrap_or_else(|| self.revision.load(Ordering::SeqCst)));
         let (reply, response) = oneshot::channel();
         self.outgoing
             .send(Outgoing {
@@ -198,7 +218,7 @@ async fn session<R: Runtime>(
         }
     });
     let client = app.state::<Client>();
-    let mut pending: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
+    let mut pending: HashMap<u64, oneshot::Sender<Result<Reply, String>>> = HashMap::new();
     let mut next_id = 0_u64;
     let result = loop {
         let welcomed = client.connected.load(Ordering::SeqCst);
@@ -216,9 +236,12 @@ async fn session<R: Runtime>(
                         tracing::warn!(protocol, "service speaks another protocol version");
                         break Ok(());
                     }
-                    ServerMessage::Response { id, ok, error } => {
+                    ServerMessage::Response { id, ok, error, revision } => {
                         if let Some(reply) = pending.remove(&id) {
-                            let _ = reply.send(error.map_or_else(|| Ok(ok.unwrap_or(Value::Null)), Err));
+                            let _ = reply.send(error.map_or_else(
+                                || Ok(Reply { value: ok.unwrap_or(Value::Null), revision }),
+                                Err,
+                            ));
                         }
                     }
                     ServerMessage::Event { name, payload } => relay(app, &name, payload),
@@ -256,18 +279,31 @@ fn overlay(client: &Client, configuration: &mut AppConfiguration) {
     configuration.start_at_login = client.start_at_login.load(Ordering::SeqCst);
 }
 
+/// A mirrored snapshot for the settings window, with the revision of its
+/// configuration, which the window sends back when it saves. Read the
+/// revision before the snapshot: configurations are stored before their
+/// revision, so a newer revision always comes with its configuration.
+fn snapshot_value(snapshot: &UiSnapshot, revision: u64) -> Value {
+    let mut value = serde_json::to_value(snapshot).unwrap_or(Value::Null);
+    if let Some(fields) = value.as_object_mut() {
+        fields.insert("configurationRevision".into(), revision.into());
+    }
+    value
+}
+
 fn disconnected<R: Runtime>(app: &AppHandle<R>) {
     let (Some(state), Some(client)) = (app.try_state::<AppState>(), app.try_state::<Client>())
     else {
         return;
     };
     client.connected.store(false, Ordering::SeqCst);
+    let revision = client.revision.load(Ordering::SeqCst);
     let snapshot = state.snapshot.lock().ok().map(|mut snapshot| {
         snapshot.status = UiStatus::ServiceUnavailable;
         snapshot.sonos_volume = None;
         snapshot.local_volume = None;
         snapshot.muted = None;
-        snapshot.clone()
+        snapshot_value(&snapshot, revision)
     });
     if let Some(snapshot) = snapshot {
         let _ = app.emit("runtime-status-changed", snapshot);
@@ -284,8 +320,8 @@ fn welcome<R: Runtime>(
     let Some(client) = app.try_state::<Client>() else {
         return;
     };
-    client.revision.store(revision, Ordering::SeqCst);
     apply_snapshot(app, snapshot, true);
+    client.revision.store(revision, Ordering::SeqCst);
     apply_schedule(app, schedule);
     if !client.connected.swap(true, Ordering::SeqCst) {
         tracing::info!("connected to machine-wide synchronization");
@@ -343,6 +379,7 @@ fn apply_snapshot<R: Runtime>(
             *configuration = snapshot.configuration.clone();
         }
     }
+    let revision = client.revision.load(Ordering::SeqCst);
     let mirrored = state.snapshot.lock().ok().map(|mut current| {
         if with_configuration {
             current.configuration = snapshot.configuration;
@@ -352,7 +389,7 @@ fn apply_snapshot<R: Runtime>(
         current.sonos_volume = snapshot.sonos_volume;
         current.local_volume = snapshot.local_volume;
         current.muted = snapshot.muted;
-        current.clone()
+        snapshot_value(&current, revision)
     });
     if let Some(mirrored) = mirrored {
         let _ = app.emit("runtime-status-changed", mirrored);
@@ -389,7 +426,6 @@ fn apply_configuration<R: Runtime>(
     else {
         return;
     };
-    client.revision.store(revision, Ordering::SeqCst);
     overlay(&client, &mut configuration);
     if let Ok(mut current) = state.configuration.lock() {
         *current = configuration.clone();
@@ -397,6 +433,7 @@ fn apply_configuration<R: Runtime>(
     if let Ok(mut snapshot) = state.snapshot.lock() {
         snapshot.configuration = configuration;
     }
+    client.revision.store(revision, Ordering::SeqCst);
     let schedule = state
         .schedule_status
         .lock()
@@ -445,12 +482,23 @@ fn toast<R: Runtime>(app: &AppHandle<R>, title: String, body: String) {
 
 /// Takes over a forwarded command; hands any other back to the usual handler.
 pub fn intercept(invoke: Invoke<tauri::Wry>) -> Option<Invoke<tauri::Wry>> {
-    if !FORWARDED.contains(&invoke.message.command()) {
+    let command = invoke.message.command();
+    let mirrored = command == "get_snapshot";
+    if !mirrored && !FORWARDED.contains(&command) {
         return Some(invoke);
     }
     let app = invoke.message.webview_ref().app_handle().clone();
-    if !active(&app) {
+    let (Some(state), Some(client)) = (app.try_state::<AppState>(), app.try_state::<Client>())
+    else {
         return Some(invoke);
+    };
+    if mirrored {
+        let revision = client.revision.load(Ordering::SeqCst);
+        match state.snapshot.lock() {
+            Ok(snapshot) => invoke.resolver.resolve(snapshot_value(&snapshot, revision)),
+            Err(_) => invoke.resolver.reject("application state is unavailable"),
+        }
+        return None;
     }
     let op = invoke.message.command().to_owned();
     let InvokeBody::Json(args) = invoke.message.payload().clone() else {
@@ -468,8 +516,8 @@ async fn forward(app: &AppHandle, op: &str, args: Value) -> Result<Value, String
         return save_configuration(app, args).await;
     }
     let client = app.state::<Client>();
-    let response = match client.request(op, args.clone()).await {
-        Ok(response) => response,
+    let reply = match client.request_with(op, args.clone(), None).await {
+        Ok(reply) => reply,
         Err(error) => return offline(app, op, error),
     };
     if op == "set_schedule_notifications" {
@@ -488,7 +536,7 @@ async fn forward(app: &AppHandle, op: &str, args: Value) -> Result<Value, String
             reapply_schedule(app);
         }
     }
-    Ok(as_seen_here(app, op, response))
+    Ok(as_seen_here(app, op, reply.value, reply.revision))
 }
 
 /// What the desktop commands answer even without a speaker, answered here
@@ -514,9 +562,15 @@ fn offline(app: &AppHandle, op: &str, error: String) -> Result<Value, String> {
     }
 }
 
-/// A snapshot result as this account sees it. The mirror is not updated from
-/// it: the events and configuration the request caused do that, in order.
-fn as_seen_here<R: Runtime>(app: &AppHandle<R>, op: &str, response: Value) -> Value {
+/// A snapshot result as this account sees it, with the revision it reflects.
+/// The mirror is not updated from it: the events and configuration the
+/// request caused do that, in order.
+fn as_seen_here<R: Runtime>(
+    app: &AppHandle<R>,
+    op: &str,
+    response: Value,
+    revision: Option<u64>,
+) -> Value {
     if !SNAPSHOT_RESULTS.contains(&op) {
         return response;
     }
@@ -527,21 +581,27 @@ fn as_seen_here<R: Runtime>(app: &AppHandle<R>, op: &str, response: Value) -> Va
         return response;
     };
     overlay(&client, &mut snapshot.configuration);
-    serde_json::to_value(snapshot).unwrap_or(response)
+    let revision = revision.unwrap_or_else(|| client.revision.load(Ordering::SeqCst));
+    snapshot_value(&snapshot, revision)
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SaveArguments {
     configuration: AppConfiguration,
+    /// The revision of the configuration the settings form shows.
+    #[serde(default)]
+    base_revision: Option<u64>,
 }
 
 /// Starting at sign-in stays with this account; everything else goes to the
 /// service, and only when it actually changed, so an account that is not at
 /// the console can still change its own sign-in setting.
 async fn save_configuration(app: &AppHandle, args: Value) -> Result<Value, String> {
-    let SaveArguments { configuration } =
-        serde_json::from_value(args).map_err(|error| format!("Invalid request: {error}"))?;
+    let SaveArguments {
+        configuration,
+        base_revision,
+    } = serde_json::from_value(args).map_err(|error| format!("Invalid request: {error}"))?;
     let client = app.state::<Client>();
     let state = app.state::<AppState>();
     let wanted = configuration.start_at_login;
@@ -559,7 +619,11 @@ async fn save_configuration(app: &AppHandle, args: Value) -> Result<Value, Strin
     let response = if machine_settings_differ(&machine, &mirror) {
         Some(
             client
-                .request("save_configuration", json!({ "configuration": machine }))
+                .request_with(
+                    "save_configuration",
+                    json!({ "configuration": machine }),
+                    base_revision,
+                )
                 .await?,
         )
     } else {
@@ -581,16 +645,20 @@ async fn save_configuration(app: &AppHandle, args: Value) -> Result<Value, Strin
             snapshot.configuration.start_at_login = wanted;
         }
     }
-    match response {
-        Some(response) => Ok(as_seen_here(app, "save_configuration", response)),
-        None => state
-            .snapshot
-            .lock()
-            .map_err(|_| "application state is unavailable".to_owned())
-            .and_then(|snapshot| {
-                serde_json::to_value(&*snapshot).map_err(|error| error.to_string())
-            }),
+    if let Some(reply) = response {
+        return Ok(as_seen_here(
+            app,
+            "save_configuration",
+            reply.value,
+            reply.revision,
+        ));
     }
+    let revision = client.revision.load(Ordering::SeqCst);
+    state
+        .snapshot
+        .lock()
+        .map(|snapshot| snapshot_value(&snapshot, revision))
+        .map_err(|_| "application state is unavailable".to_owned())
 }
 
 /// The settings form sends the schedule fields too; the service keeps its
@@ -614,11 +682,16 @@ pub async fn enable_night_schedule<R: Runtime>(
     enabled: bool,
 ) -> Result<UiSnapshot, String> {
     let client = app.state::<Client>();
-    let response = client
-        .request("enable_night_schedule", json!({ "enabled": enabled }))
+    let reply = client
+        .request_with("enable_night_schedule", json!({ "enabled": enabled }), None)
         .await?;
-    serde_json::from_value(as_seen_here(app, "enable_night_schedule", response))
-        .map_err(|error| error.to_string())
+    serde_json::from_value(as_seen_here(
+        app,
+        "enable_night_schedule",
+        reply.value,
+        reply.revision,
+    ))
+    .map_err(|error| error.to_string())
 }
 
 pub async fn set_speaker_setting<R: Runtime>(

@@ -99,6 +99,9 @@ pub enum ServerMessage {
         ok: Option<Value>,
         #[serde(default)]
         error: Option<String>,
+        /// For a configuration change: the revision its result reflects.
+        #[serde(default)]
+        revision: Option<u64>,
     },
     /// A shell event, relayed under its usual name.
     Event {

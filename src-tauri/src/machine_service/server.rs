@@ -141,11 +141,11 @@ async fn connection(
     )));
     let mut shutdown = host.shutdown_signal();
     loop {
+        // Events first: a configuration change is published before its
+        // response is queued, so the client mirrors it before it sees the
+        // response.
         let message = tokio::select! {
-            response = outgoing.recv() => match response {
-                Some(response) => Arc::new(response),
-                None => break,
-            },
+            biased;
             event = events.recv() => match event {
                 Ok(event) => event,
                 // Too far behind to replay: start the client over from now.
@@ -157,6 +157,10 @@ async fn connection(
                     }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
+            },
+            response = outgoing.recv() => match response {
+                Some(response) => Arc::new(response),
+                None => break,
             },
             // A connection that subscribed after `Stopping` went out.
             _ = shutdown.wait_for(|stopping| *stopping) => Arc::new(ServerMessage::Stopping),
@@ -209,12 +213,17 @@ async fn requests(
                 console: console(),
             };
             let result = dispatch(&host, caller, &op, args, base_revision).await;
-            let (ok, error) = match result {
-                Ok(value) => (Some(value), None),
-                Err(error) => (None, Some(error)),
+            let (ok, error, revision) = match result {
+                Ok(answer) => (Some(answer.value), None, answer.revision),
+                Err(error) => (None, Some(error), None),
             };
             let _ = responses
-                .send(ServerMessage::Response { id, ok, error })
+                .send(ServerMessage::Response {
+                    id,
+                    ok,
+                    error,
+                    revision,
+                })
                 .await;
             drop(permit);
         });
@@ -368,10 +377,21 @@ mod tests {
             error_of(&console_client.request(1, Some(revision - 1)).await),
             Some(STALE)
         );
-        // The console session's change reaches both clients with a new revision.
-        assert_eq!(
-            error_of(&console_client.request(2, Some(revision)).await),
-            None
+        // The console session's change reaches both clients with a new
+        // revision. Its own client mirrors it before the response arrives,
+        // and the response names the revision its result reflects.
+        let response = console_client.request(2, Some(revision)).await;
+        assert_eq!(error_of(&response), None);
+        assert!(matches!(
+            response,
+            ServerMessage::Response { revision: Some(new), .. } if new == revision + 1
+        ));
+        assert!(
+            console_client
+                .unread
+                .iter()
+                .any(|m| matches!(m, ServerMessage::Configuration { .. })),
+            "the configuration must come before the response"
         );
         for client in [&mut console_client, &mut other_client] {
             let message = client

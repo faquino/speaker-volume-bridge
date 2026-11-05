@@ -32,13 +32,21 @@ impl Caller {
     }
 }
 
+/// A request's result and, for a configuration change, the revision the
+/// result reflects, so a client can send it back with its next change.
+#[derive(Debug)]
+pub struct Answer {
+    pub value: Value,
+    pub revision: Option<u64>,
+}
+
 pub async fn dispatch(
     host: &ServiceHost,
     caller: Caller,
     op: &str,
     args: Value,
     base_revision: Option<u64>,
-) -> Result<Value, String> {
+) -> Result<Answer, String> {
     let Some(level) = access(op) else {
         return Err(format!("Unknown request {op}."));
     };
@@ -46,7 +54,10 @@ pub async fn dispatch(
         return Err(READ_ONLY.into());
     }
     if level != Access::Configure {
-        return run(host, op, args).await;
+        return run(host, op, args).await.map(|value| Answer {
+            value,
+            revision: None,
+        });
     }
     let writes = host.writes().lock().await;
     if base_revision != Some(host.revision()) {
@@ -54,8 +65,12 @@ pub async fn dispatch(
     }
     let result = run(host, op, args).await;
     host.publish_configuration();
+    let revision = host.revision();
     drop(writes);
-    result
+    result.map(|value| Answer {
+        value,
+        revision: Some(revision),
+    })
 }
 
 fn arguments<T: DeserializeOwned>(args: Value) -> Result<T, String> {

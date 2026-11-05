@@ -1,5 +1,21 @@
 # Hardware verification matrix
 
+## Windows machine-wide console core, 2026-11-04 (fork, `machine-service`)
+
+| Check | Automated coverage | Manual reproduction | Result |
+| --- | --- | --- | --- |
+| `--console` synchronizes for every account from session 0 | `machine_service` tests: argument parsing; strict configuration loading (missing or invalid files are reported and never renamed; a speaker and a fixed output are required); the owner lock is exclusive and is taken before the configuration is read; import clears the per-account start-at-login and Loudness restore claims; stopping waits for both workers; status logging records transitions only. `logging` test: an unopenable log file is an error, not a panic. | Close the desktop app in every account. Import the desktop settings, which must use a fixed output. Run `--console` interactively, then from a scheduled task as LocalService with the planned ProgramData ACL (SYSTEM and Administrators full, LocalService modify) and the planned firewall rule (inbound to the executable from the local subnet, private and domain profiles). Exercise both sync directions, mute, a second instance, fast user switching, the lock screen, signing out the other account, sleep, a USB unplug, the rule turned off and on, and a 24-hour run. | Passed 2026-11-04/05 on the target PC: Windows 11, USB optical output, a real Sonos speaker. Both directions had low latency in an interactive console and in session 0. A second instance exited with code 4, and Ctrl+C stopped within 0.4 s. In session 0, there were no volume jumps across switches, and the lock screen, sign-out, sleep and USB replug all recovered. With the rule off, speaker-side changes still arrived, 1 to 5 s late through polling; with it on again, they were immediate within about 10 s. The 30-hour run included four computer starts, and the startup task resumed synchronizing about 37 s after each one. Every outage recovered without intervention. |
+
+The log shows four things for later robustness work:
+- After the USB replug, the reconnect waited the full 30 s backoff, because an
+  earlier sleep had raised it and a working session never resets it.
+- At computer start, the network was not ready yet, so the first five attempts
+  failed within milliseconds.
+- In modern standby with the screen off, the network dropped about every two
+  minutes. Each drop logged a reconnect, about 200 warnings in five hours.
+- With a fixed output, a replugged device is only noticed on the next retry,
+  because there is no device notification in that mode.
+
 ## Two-way quantized confirmation snap-back, 2026-11-02 (ADR 0024)
 
 | Check | Automated coverage | Manual reproduction | Result |

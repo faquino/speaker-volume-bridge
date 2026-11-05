@@ -7,6 +7,8 @@ mod demo;
 mod distribution;
 mod host;
 mod logging;
+#[cfg(all(windows, feature = "machine-service"))]
+mod machine_service;
 #[cfg(all(target_os = "macos", feature = "native-updater-acceptance"))]
 mod native_updater_acceptance;
 mod night_schedule;
@@ -34,6 +36,9 @@ compile_error!("ui-demo requires a debug build; pass --debug --features ui-demo"
 ))]
 compile_error!("choose only one UI override: ui-windows, ui-macos, or ui-ubuntu");
 
+#[cfg(all(feature = "machine-service", not(windows)))]
+compile_error!("machine-service is Windows-only");
+
 #[tauri::command]
 fn ui_demo_enabled() -> bool {
     cfg!(feature = "ui-demo")
@@ -55,6 +60,10 @@ fn ui_demo_platform() -> Option<&'static str> {
 pub fn run() {
     let mut context = tauri::generate_context!();
     configure_identity(&mut context, ui_demo_enabled());
+    #[cfg(all(windows, feature = "machine-service"))]
+    if let Some(code) = machine_service::run_from_args(&context.config().identifier) {
+        std::process::exit(code);
+    }
     #[cfg(all(target_os = "macos", feature = "native-updater-acceptance"))]
     native_updater_acceptance::configure(&mut context).expect("Acceptance package configuration");
     run_normal(context);

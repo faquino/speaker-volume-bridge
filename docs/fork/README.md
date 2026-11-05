@@ -50,6 +50,12 @@ pnpm dlx @tauri-apps/cli@2 dev --config src-tauri/tauri.fork.conf.json
 Toolchain requirements are those of upstream (`CLAUDE.md`, `docs/development.md`): Rust from
 `rust-toolchain.toml`, Visual Studio Build Tools, Node LTS and pnpm.
 
+## Machine-wide synchronization
+
+The `machine-service` feature (Windows only) moves synchronization out of the per-account tray into
+one machine-wide process. The console core exists today; the Windows service, the tray client and the
+per-machine installer come next. See [windows-machine-service.md](windows-machine-service.md).
+
 ## GitHub Actions
 
 Upstream workflows (release candidates, store and website publication) do not apply to the fork.

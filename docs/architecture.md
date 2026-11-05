@@ -70,6 +70,10 @@ and vertical resizing.
   - exposes `SyncHost` (`host.rs`): the runtime supervisor and the Night Mode worker
     reach events, shared state, the tray, the session gate and notifications only
     through it, so they do not depend on a Tauri app handle.
+  - fork only, Windows, feature `machine-service` (`machine_service/`): `--console`
+    runs the same workers through a headless `SyncHost`, with a configuration under
+    `%ProgramData%` and an exclusive owner lock. See
+    `docs/fork/windows-machine-service.md`.
 
 ## Runtime lifecycle
 

@@ -178,7 +178,7 @@ pub async fn test_selected_device(configuration: AppConfiguration) -> Result<(),
 
 pub use speaker_volume_bridge_sonos::SpeakerSettings;
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SpeakerSetting {
     Loudness,
@@ -1067,6 +1067,7 @@ fn status_name(status: &UiStatus) -> &'static str {
         UiStatus::ConfigurationRequired => "configuration_required",
         UiStatus::Error => "error",
         UiStatus::SessionPaused => "session_paused",
+        UiStatus::ServiceUnavailable => "service_unavailable",
     }
 }
 

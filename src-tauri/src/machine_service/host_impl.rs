@@ -1,31 +1,59 @@
+use super::ipc::ServerMessage;
 use crate::{host::SyncHost, state::AppState};
 use async_trait::async_trait;
 use serde::Serialize;
+use serde_json::Value;
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
+use tokio::sync::{broadcast, watch};
 
-/// The machine-wide host: no tray, no toasts, no session gate. Synchronizing
-/// for every account is the point, so it never pauses for a session switch.
+/// The machine-wide host: no tray of its own and no session gate, since
+/// synchronizing for every account is the point. Events and toasts go to the
+/// connected tray clients instead.
 #[derive(Clone)]
 pub struct ServiceHost(Arc<Inner>);
 
 struct Inner {
     state: AppState,
     last_status: Mutex<Option<String>>,
+    events: broadcast::Sender<Arc<ServerMessage>>,
+    /// Raised whenever the configuration clients see changes, from any path
+    /// (a client request or the Night Mode worker).
+    revision: AtomicU64,
+    published_configuration: Mutex<Option<Value>>,
+    published_schedule: Mutex<Option<Value>>,
+    /// Serializes configuration requests, so the revision a request was
+    /// checked against is still current when it applies. Taken before
+    /// `speaker_gate`, never inside it.
+    writes: tokio::sync::Mutex<()>,
+    shutdown: watch::Sender<bool>,
 }
 
 impl ServiceHost {
     pub fn new(state: AppState) -> Self {
-        Self(Arc::new(Inner {
+        let (events, _) = broadcast::channel(256);
+        let (shutdown, _) = watch::channel(false);
+        let host = Self(Arc::new(Inner {
             state,
             last_status: Mutex::default(),
-        }))
+            events,
+            revision: AtomicU64::new(1),
+            published_configuration: Mutex::default(),
+            published_schedule: Mutex::default(),
+            writes: tokio::sync::Mutex::new(()),
+            shutdown,
+        }));
+        host.publish_configuration();
+        host
     }
 
-    /// Waits until the runtime supervisor and the Night Mode worker, the only
-    /// other holders of this host, have returned after `stop_runtime`.
+    /// Waits until every other holder of this host (the runtime supervisor,
+    /// the Night Mode worker and the pipe server) has returned.
     pub async fn stopped(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         while Arc::strong_count(&self.0) > 1 {
@@ -37,12 +65,87 @@ impl ServiceHost {
         true
     }
 
-    /// Logs status transitions only. The snapshot also carries the
-    /// configuration (device and speaker identifiers), which stays out of logs.
-    fn record_status(&self, payload: &serde_json::Value) {
-        let Some(status) = payload.get("status").and_then(serde_json::Value::as_str) else {
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<ServerMessage>> {
+        self.0.events.subscribe()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.0.revision.load(Ordering::SeqCst)
+    }
+
+    pub fn writes(&self) -> &tokio::sync::Mutex<()> {
+        &self.0.writes
+    }
+
+    pub fn shutdown_signal(&self) -> watch::Receiver<bool> {
+        self.0.shutdown.subscribe()
+    }
+
+    /// Tells connected clients the service is going away and stops the pipe.
+    pub fn begin_shutdown(&self) {
+        self.broadcast(ServerMessage::Stopping);
+        // Stored even before the pipe server has subscribed.
+        self.0.shutdown.send_replace(true);
+    }
+
+    fn broadcast(&self, message: ServerMessage) {
+        // No receivers just means no client is connected.
+        let _ = self.0.events.send(Arc::new(message));
+    }
+
+    /// Raises the revision and tells clients when the configuration differs
+    /// from what they were last sent.
+    pub fn publish_configuration(&self) {
+        // One critical section from reading to sending, so concurrent callers
+        // cannot publish an older configuration under a newer revision.
+        let Ok(mut published) = self.0.published_configuration.lock() else {
             return;
         };
+        let Ok(configuration) = self.0.state.configuration.lock().map(|c| c.clone()) else {
+            return;
+        };
+        let Ok(value) = serde_json::to_value(&configuration) else {
+            return;
+        };
+        if published.as_ref() == Some(&value) {
+            return;
+        }
+        let first = published.is_none();
+        *published = Some(value);
+        if first {
+            return;
+        }
+        let revision = self.0.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        self.broadcast(ServerMessage::Configuration {
+            revision,
+            configuration,
+        });
+    }
+
+    /// The state a newly connected client starts from.
+    pub fn welcome(&self) -> Option<ServerMessage> {
+        let snapshot = self.0.state.snapshot.lock().ok()?.clone();
+        let schedule = self.0.state.schedule_status.lock().ok()?.clone();
+        Some(ServerMessage::Welcome {
+            protocol: super::ipc::PROTOCOL,
+            revision: self.revision(),
+            snapshot,
+            schedule,
+        })
+    }
+
+    /// Logs stable status transitions only. The snapshot also carries the
+    /// configuration (device and speaker identifiers), which stays out of logs,
+    /// and the brief wait for speaker confirmation after every key press is
+    /// too frequent to be useful there.
+    fn record_status(&self, payload: &Value) {
+        let Some(status) = payload.get("status").and_then(Value::as_str) else {
+            return;
+        };
+        if status == "waitingForSonosConfirmation" {
+            tracing::debug!(status, "synchronization status changed");
+            return;
+        }
         let Ok(mut last) = self.0.last_status.lock() else {
             return;
         };
@@ -51,14 +154,37 @@ impl ServiceHost {
             *last = Some(status.to_owned());
         }
     }
+
+    /// The Night Mode worker republishes an unchanged status every second
+    /// while idle; clients only need changes.
+    fn schedule_changed(&self, payload: &Value) -> bool {
+        let Ok(mut published) = self.0.published_schedule.lock() else {
+            return true;
+        };
+        if published.as_ref() == Some(payload) {
+            return false;
+        }
+        *published = Some(payload.clone());
+        true
+    }
 }
 
 #[async_trait]
 impl SyncHost for ServiceHost {
     fn emit<S: Serialize + Clone>(&self, event: &str, payload: S) -> tauri::Result<()> {
-        if event == "runtime-status-changed" {
-            self.record_status(&serde_json::to_value(payload)?);
+        let payload = serde_json::to_value(payload)?;
+        match event {
+            "runtime-status-changed" => self.record_status(&payload),
+            "night-schedule-changed" if !self.schedule_changed(&payload) => return Ok(()),
+            _ => {}
         }
+        self.broadcast(ServerMessage::Event {
+            name: event.to_owned(),
+            payload,
+        });
+        // Catches configuration writes that publish no event of their own,
+        // such as the Night Mode worker's Loudness bookkeeping.
+        self.publish_configuration();
         Ok(())
     }
 
@@ -74,28 +200,38 @@ impl SyncHost for ServiceHost {
         false
     }
 
+    /// Permission is per account; the console session's client checks its own
+    /// before it shows a relayed toast, and reports blocked toasts itself.
     async fn notifications_permitted(&self, _: bool) -> bool {
-        false
+        true
     }
 
-    async fn notify(&self, _: &str, _: &str) {}
+    async fn notify(&self, title: &str, body: &str) {
+        self.broadcast(ServerMessage::Notify {
+            title: title.to_owned(),
+            body: body.to_owned(),
+        });
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         config::{AppConfiguration, ConfigStore},
         night_schedule,
     };
 
-    fn host(configuration: AppConfiguration) -> ServiceHost {
+    pub fn host_with_store(configuration: AppConfiguration, store: ConfigStore) -> ServiceHost {
         let (_, guard) = tracing_appender::non_blocking(std::io::sink());
-        ServiceHost::new(AppState::new(
-            ConfigStore::new(std::env::temp_dir().join("unused-service-host-config.json")),
+        ServiceHost::new(AppState::new(store, configuration, guard))
+    }
+
+    fn host(configuration: AppConfiguration) -> ServiceHost {
+        host_with_store(
             configuration,
-            guard,
-        ))
+            ConfigStore::new(std::env::temp_dir().join("unused-service-host-config.json")),
+        )
     }
 
     #[tokio::test]
@@ -127,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn only_status_transitions_are_recorded() {
+    fn only_stable_status_transitions_are_recorded() {
         let host = host(AppConfiguration::default());
         let connecting = serde_json::json!({ "status": "connecting", "configuration": {} });
         host.record_status(&connecting);
@@ -137,9 +273,71 @@ mod tests {
             Some("connecting")
         );
         host.record_status(&serde_json::json!({ "status": "synchronized" }));
+        host.record_status(&serde_json::json!({ "status": "waitingForSonosConfirmation" }));
         assert_eq!(
             host.0.last_status.lock().unwrap().as_deref(),
             Some("synchronized")
         );
+    }
+
+    #[tokio::test]
+    async fn configuration_changes_raise_the_revision_once() {
+        let host = host(AppConfiguration::default());
+        let mut events = host.subscribe();
+        let first = host.revision();
+        host.publish_configuration();
+        assert_eq!(host.revision(), first, "unchanged configuration");
+
+        host.app_state()
+            .configuration
+            .lock()
+            .unwrap()
+            .disable_loudness_during_night_schedule = true;
+        // Any event notices the change, as for a Night Mode worker write.
+        host.emit("speaker-settings-changed", ()).unwrap();
+        host.emit("speaker-settings-changed", ()).unwrap();
+
+        assert_eq!(host.revision(), first + 1);
+        let mut configuration_messages = 0;
+        while let Ok(message) = events.try_recv() {
+            if let ServerMessage::Configuration { revision, .. } = message.as_ref() {
+                assert_eq!(*revision, first + 1);
+                configuration_messages += 1;
+            }
+        }
+        assert_eq!(configuration_messages, 1);
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_schedule_status_is_not_relayed() {
+        let host = host(AppConfiguration::default());
+        let mut events = host.subscribe();
+        let status = night_schedule::ScheduleStatus {
+            message: "Schedule disabled".into(),
+            ..Default::default()
+        };
+        host.emit("night-schedule-changed", status.clone()).unwrap();
+        host.emit("night-schedule-changed", status).unwrap();
+        let mut relayed = 0;
+        while let Ok(message) = events.try_recv() {
+            if matches!(message.as_ref(), ServerMessage::Event { name, .. } if name == "night-schedule-changed")
+            {
+                relayed += 1;
+            }
+        }
+        assert_eq!(relayed, 1);
+    }
+
+    #[tokio::test]
+    async fn toasts_go_to_clients() {
+        let host = host(AppConfiguration::default());
+        let mut events = host.subscribe();
+        assert!(host.notifications_permitted(false).await);
+        host.notify("Night Mode schedule started", "Living Room")
+            .await;
+        assert!(matches!(
+            events.try_recv().unwrap().as_ref(),
+            ServerMessage::Notify { title, .. } if title == "Night Mode schedule started"
+        ));
     }
 }

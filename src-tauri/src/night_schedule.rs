@@ -3,7 +3,7 @@
 use crate::{config::AppConfiguration, host::SyncHost, runtime, state::AppState};
 use async_trait::async_trait;
 use jiff::{Timestamp, tz::TimeZone};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use speaker_volume_bridge_integration::night_mode::{
     NightModeController, NightModePort, NightModeReading, ScheduledLoudnessPort,
     disable_scheduled_loudness, restore_scheduled_loudness,
@@ -12,7 +12,7 @@ use speaker_volume_bridge_sonos::{FeatureAvailability, SonosClient, SonosDevice}
 use std::{sync::atomic::Ordering, time::Duration};
 
 pub use speaker_volume_bridge_integration::night_mode::{LOCK_MESSAGE, LOUDNESS_LOCK_MESSAGE};
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleStatus {
     pub active: bool,

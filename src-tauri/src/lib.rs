@@ -190,10 +190,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             schedule_notifications::install(app.handle());
             #[cfg(windows)]
             schedule_notifications::install_windows(app.handle());
-            #[cfg(windows)]
-            session_gate::install(app.handle());
-            app.state::<AppState>().start_runtime(app.handle().clone());
-            night_schedule::start(app.handle().clone());
+            host::start_sync_workers(app.handle());
             #[cfg(all(target_os = "macos", feature = "native-updater-acceptance"))]
             native_updater_acceptance::start(app.handle().clone());
             if ui_demo_enabled()
@@ -206,7 +203,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             Ok(())
         })
         .on_window_event(handle_window_event)
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(host::route(tauri::generate_handler![
             ui_demo_enabled,
             ui_demo_platform,
             commands::get_snapshot,
@@ -240,7 +237,7 @@ fn run_normal(context: tauri::Context<tauri::Wry>) {
             commands::open_update_download,
             commands::open_update_store,
             commands::open_project_repository
-        ])
+        ]))
         .run(context)
         .expect("Tauri runtime failed");
 }

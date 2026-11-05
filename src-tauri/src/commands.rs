@@ -214,6 +214,10 @@ pub fn get_system_locale() -> Option<String> {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects managed state by value.
 pub fn get_snapshot(state: State<'_, AppState>) -> Result<UiSnapshot, String> {
+    snapshot_of(&state)
+}
+
+pub(crate) fn snapshot_of(state: &AppState) -> Result<UiSnapshot, String> {
     state
         .snapshot
         .lock()
@@ -224,10 +228,23 @@ pub fn get_snapshot(state: State<'_, AppState>) -> Result<UiSnapshot, String> {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri owns command argument extraction.
 pub async fn save_configuration(
-    mut configuration: AppConfiguration,
+    configuration: AppConfiguration,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<UiSnapshot, String> {
+    let _ = state;
+    save_configuration_on(&app, configuration, |enabled| {
+        autostart::update(&app, enabled)
+    })
+    .await
+}
+
+pub(crate) async fn save_configuration_on<H: crate::host::SyncHost>(
+    app: &H,
+    mut configuration: AppConfiguration,
+    update_autostart: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<UiSnapshot, String> {
+    let state = app.app_state();
     let gate = state.speaker_gate.lock().await;
     let current = state
         .configuration
@@ -250,12 +267,12 @@ pub async fn save_configuration(
         &state.store,
         previous_start_at_login,
         configuration,
-        |enabled| autostart::update(&app, enabled),
+        update_autostart,
     )?;
     state.replace_configuration(configuration);
-    state.start_runtime(app);
+    state.start_runtime(app.clone());
     drop(gate);
-    get_snapshot(state)
+    snapshot_of(state)
 }
 
 fn persist_settings(
@@ -321,6 +338,10 @@ pub struct Diagnostics {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects managed state by value.
 pub async fn diagnostics(state: State<'_, AppState>) -> Result<Diagnostics, String> {
+    diagnostics_of(&state).await
+}
+
+pub(crate) async fn diagnostics_of(state: &AppState) -> Result<Diagnostics, String> {
     let snapshot = state.snapshot.lock().map_or_else(
         |_| UiSnapshot {
             runtime_generation: 0,
@@ -343,7 +364,7 @@ pub async fn diagnostics(state: State<'_, AppState>) -> Result<Diagnostics, Stri
     Ok(diagnostics)
 }
 
-fn build_diagnostics(configuration_present: bool, snapshot: &UiSnapshot) -> Diagnostics {
+pub(crate) fn build_diagnostics(configuration_present: bool, snapshot: &UiSnapshot) -> Diagnostics {
     let configuration = &snapshot.configuration;
     Diagnostics {
         configuration_present,
@@ -424,6 +445,10 @@ pub fn list_audio_outputs() -> Result<Vec<AvailableAudioOutput>, String> {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects managed state by value.
 pub async fn test_volume(state: State<'_, AppState>) -> Result<(), String> {
+    test_volume_on(&state).await
+}
+
+pub(crate) async fn test_volume_on(state: &AppState) -> Result<(), String> {
     let configuration = state
         .configuration
         .lock()
@@ -438,16 +463,24 @@ pub async fn test_volume(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
 pub async fn get_speaker_settings(state: State<'_, AppState>) -> Result<SpeakerSettings, String> {
+    Ok(speaker_settings_of(&state).await)
+}
+
+pub(crate) async fn speaker_settings_of(state: &AppState) -> SpeakerSettings {
     let configuration = state
         .configuration
         .lock()
         .map_or_else(|_| AppConfiguration::default(), |value| value.clone());
-    Ok(runtime::speaker_settings(configuration).await)
+    runtime::speaker_settings(configuration).await
 }
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
 pub async fn use_tv_audio(state: State<'_, AppState>) -> Result<(), String> {
+    use_tv_audio_on(&state).await
+}
+
+pub(crate) async fn use_tv_audio_on(state: &AppState) -> Result<(), String> {
     let configuration = state
         .configuration
         .lock()
@@ -461,6 +494,14 @@ pub async fn set_speaker_level(
     setting: SpeakerSetting,
     value: i8,
     state: State<'_, AppState>,
+) -> Result<(), String> {
+    set_speaker_level_on(&state, setting, value).await
+}
+
+pub(crate) async fn set_speaker_level_on(
+    state: &AppState,
+    setting: SpeakerSetting,
+    value: i8,
 ) -> Result<(), String> {
     let configuration = state
         .configuration
@@ -476,6 +517,14 @@ pub async fn set_speaker_setting(
     setting: SpeakerSetting,
     enabled: bool,
     state: State<'_, AppState>,
+) -> Result<(), String> {
+    set_speaker_setting_on(&state, setting, enabled).await
+}
+
+pub(crate) async fn set_speaker_setting_on(
+    state: &AppState,
+    setting: SpeakerSetting,
+    enabled: bool,
 ) -> Result<(), String> {
     let configuration = state
         .configuration
@@ -656,6 +705,15 @@ pub async fn save_night_schedule(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<UiSnapshot, String> {
+    let _ = state;
+    save_night_schedule_on(&app, blocks).await
+}
+
+pub(crate) async fn save_night_schedule_on<H: crate::host::SyncHost>(
+    app: &H,
+    blocks: Vec<Vec<bool>>,
+) -> Result<UiSnapshot, String> {
+    let state = app.app_state();
     let gate = state.speaker_gate.lock().await;
     let mut configuration = state
         .configuration
@@ -667,7 +725,7 @@ pub async fn save_night_schedule(
     }
     let previous_schedule = configuration.night_mode_schedule.clone();
     configuration.night_mode_schedule.blocks = blocks;
-    persist_schedule(&state, &configuration)?;
+    persist_schedule(state, &configuration)?;
     let applied = crate::night_schedule::apply_saved(&configuration, &previous_schedule).await;
     state
         .schedule_reconcile
@@ -675,10 +733,10 @@ pub async fn save_night_schedule(
     drop(gate);
     let (transition, speaker) =
         applied.map_err(|error| format!("Schedule saved, but {error} Try Save schedule again."))?;
-    crate::night_schedule::notify_saved(&app, &configuration, transition, &speaker).await;
+    crate::night_schedule::notify_saved(app, &configuration, transition, &speaker).await;
     let _ = app.emit("speaker-settings-changed", ());
-    crate::tray::refresh_speaker_controls(&app);
-    get_snapshot(state)
+    app.refresh_speaker_controls();
+    snapshot_of(state)
 }
 #[tauri::command]
 pub async fn enable_night_schedule<R: tauri::Runtime>(
@@ -686,6 +744,15 @@ pub async fn enable_night_schedule<R: tauri::Runtime>(
     state: State<'_, AppState>,
     app: AppHandle<R>,
 ) -> Result<UiSnapshot, String> {
+    let _ = state;
+    enable_night_schedule_on(&app, enabled).await
+}
+
+pub(crate) async fn enable_night_schedule_on<H: crate::host::SyncHost>(
+    app: &H,
+    enabled: bool,
+) -> Result<UiSnapshot, String> {
+    let state = app.app_state();
     let gate = state.speaker_gate.lock().await;
     let mut configuration = state
         .configuration
@@ -701,7 +768,7 @@ pub async fn enable_night_schedule<R: tauri::Runtime>(
         configuration.night_schedule_loudness_restore_speaker_id = None;
     }
     configuration.night_mode_schedule.enabled = enabled;
-    persist_schedule(&state, &configuration)?;
+    persist_schedule(state, &configuration)?;
     let applied = if enabled && !previous_schedule.enabled {
         let result = crate::night_schedule::apply_saved(&configuration, &previous_schedule).await;
         state
@@ -715,9 +782,9 @@ pub async fn enable_night_schedule<R: tauri::Runtime>(
     if let Some(applied) = applied {
         let (transition, speaker) =
             applied.map_err(|error| format!("Schedule enabled, but {error}"))?;
-        crate::night_schedule::notify_saved(&app, &configuration, transition, &speaker).await;
+        crate::night_schedule::notify_saved(app, &configuration, transition, &speaker).await;
     }
-    get_snapshot(state)
+    snapshot_of(state)
 }
 #[tauri::command]
 pub async fn set_schedule_notifications(
@@ -725,6 +792,15 @@ pub async fn set_schedule_notifications(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<UiSnapshot, String> {
+    let _ = state;
+    set_schedule_notifications_on(&app, mode).await
+}
+
+pub(crate) async fn set_schedule_notifications_on<H: crate::host::SyncHost>(
+    app: &H,
+    mode: crate::config::ScheduleNotifications,
+) -> Result<UiSnapshot, String> {
+    let state = app.app_state();
     let gate = state.speaker_gate.lock().await;
     let mut configuration = state
         .configuration
@@ -732,23 +808,30 @@ pub async fn set_schedule_notifications(
         .map_err(|_| "Configuration unavailable")?
         .clone();
     configuration.notify_night_mode_schedule_transitions = mode;
-    persist_schedule(&state, &configuration)?;
+    persist_schedule(state, &configuration)?;
     drop(gate);
     if mode.enabled() {
-        let granted = crate::schedule_notifications::permitted(&app, true).await;
+        let granted = app.notifications_permitted(true).await;
         if let Ok(mut status) = state.schedule_status.lock() {
             status.notifications_blocked = !granted;
         }
     } else if let Ok(mut status) = state.schedule_status.lock() {
         status.notifications_blocked = false;
     }
-    get_snapshot(state)
+    snapshot_of(state)
 }
 
 #[tauri::command]
 pub async fn set_disable_loudness_during_night_schedule(
     enabled: bool,
     state: State<'_, AppState>,
+) -> Result<UiSnapshot, String> {
+    set_disable_loudness_on(&state, enabled).await
+}
+
+pub(crate) async fn set_disable_loudness_on(
+    state: &AppState,
+    enabled: bool,
 ) -> Result<UiSnapshot, String> {
     let gate = state.speaker_gate.lock().await;
     let mut configuration = state
@@ -761,12 +844,12 @@ pub async fn set_disable_loudness_during_night_schedule(
         configuration.night_schedule_loudness_restore_speaker_id = None;
     }
     configuration.disable_loudness_during_night_schedule = enabled;
-    persist_schedule(&state, &configuration)?;
+    persist_schedule(state, &configuration)?;
     state
         .schedule_reconcile
         .store(true, std::sync::atomic::Ordering::Relaxed);
     drop(gate);
-    get_snapshot(state)
+    snapshot_of(state)
 }
 
 #[tauri::command]

@@ -3,12 +3,12 @@ use crate::{
     host::SyncHost,
     runtime::RuntimeManager,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use tracing_appender::non_blocking::WorkerGuard;
 
 #[allow(dead_code)] // The shell exposes the full status vocabulary before runtime wiring.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UiStatus {
     Discovering,
@@ -23,9 +23,11 @@ pub enum UiStatus {
     ConfigurationRequired,
     Error,
     SessionPaused,
+    /// Fork: a tray client cannot reach machine-wide synchronization.
+    ServiceUnavailable,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSnapshot {
     #[serde(skip)]

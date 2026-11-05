@@ -1141,6 +1141,8 @@ if (isTauri()) {
   void listen('speaker-settings-changed', schedulePushRefresh).catch(() => {
     notice('Live speaker updates are unavailable. Reopen settings to refresh.');
   });
+  // Fork: machine-wide settings can change from another account or the service.
+  void listen('configuration-changed', () => void refreshAllSettings()).catch(() => undefined);
 }
 
 function scheduleNotice(message: string): void {

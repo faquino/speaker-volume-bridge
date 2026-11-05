@@ -13,7 +13,7 @@ ui-demo = []
 ui-windows = ["ui-demo"]
 ui-macos = ["ui-demo"]
 ui-ubuntu = ["ui-demo"]
-machine-service = ["tokio/signal", "windows/Win32_System_Console"]
+machine-service = ["tokio/signal", "windows/Win32_System_Console", "windows/Win32_Security", "windows/Win32_Security_Authorization", "windows/Win32_System_Pipes"]
 native-updater-acceptance = ["dep:tauri-plugin-updater", "tauri-plugin-updater/native-acceptance-diagnostics", "dep:flate2", "dep:tar", "dep:plist"]
 
 [build-dependencies]

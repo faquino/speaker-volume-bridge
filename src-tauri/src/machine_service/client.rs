@@ -131,14 +131,31 @@ pub fn active<R: Runtime>(app: &AppHandle<R>) -> bool {
 }
 
 async fn run<R: Runtime>(app: AppHandle<R>, name: String, mut requests: mpsc::Receiver<Outgoing>) {
+    // Retries every 2 s; log each kind of failure once, not every attempt.
+    let mut last_problem = None;
     loop {
-        match win32::connect(&name).await {
-            Ok(pipe) => {
-                if let Err(error) = session(&app, pipe, &mut requests).await {
-                    tracing::debug!(%error, "service connection ended");
-                }
+        let problem = match win32::connect(&name).await {
+            Ok(pipe) => session(&app, pipe, &mut requests)
+                .await
+                .err()
+                .map(|error| format!("service connection ended: {error}")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Some("machine-wide synchronization is not running".to_owned())
             }
-            Err(error) => tracing::debug!(%error, "service not reachable"),
+            Err(error) => Some(format!("service not reachable: {error}")),
+        };
+        if app
+            .try_state::<Client>()
+            .is_some_and(|client| client.connected.load(Ordering::SeqCst))
+        {
+            tracing::warn!("lost the connection to machine-wide synchronization");
+            last_problem = None;
+        }
+        if let Some(problem) = problem
+            && last_problem.as_ref() != Some(&problem)
+        {
+            tracing::warn!("{problem}");
+            last_problem = Some(problem);
         }
         disconnected(&app);
         let retry = tokio::time::sleep(RECONNECT);
@@ -270,7 +287,9 @@ fn welcome<R: Runtime>(
     client.revision.store(revision, Ordering::SeqCst);
     apply_snapshot(app, snapshot, true);
     apply_schedule(app, schedule);
-    client.connected.store(true, Ordering::SeqCst);
+    if !client.connected.swap(true, Ordering::SeqCst) {
+        tracing::info!("connected to machine-wide synchronization");
+    }
     let _ = app.emit("configuration-changed", revision);
     let _ = app.emit("speaker-settings-changed", ());
     crate::tray::refresh_speaker_controls(app);

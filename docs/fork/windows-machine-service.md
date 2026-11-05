@@ -39,6 +39,9 @@ known upstream issue, scheduled as a separate fix.
 `io.github.faquino.oasvolumebridge` with the fork overlay, `ms.miguel.sonosvolumebridge.desktop`
 for a plain `cargo build`, plus `.ui-demo` for demo builds.
 
+Verified on the target PC in an interactive console and in session 0 as LocalService, including a
+24-hour run. Results are in `docs/verification-matrix.md`.
+
 ## Importing a configuration
 
 ```powershell

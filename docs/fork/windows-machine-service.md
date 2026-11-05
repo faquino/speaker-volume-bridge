@@ -59,6 +59,9 @@ New-Item "HKLM:\SOFTWARE\<identifier>" -Force | Out-Null
 New-ItemProperty "HKLM:\SOFTWARE\<identifier>" -Name MachineSync -Value 1 -PropertyType DWord -Force
 ```
 
+Debug builds also enter client mode when the environment variable `OAS_MACHINE_SYNC` is `1`, so a
+developer can try it without changing HKLM.
+
 The pipe:
 - **Name:** `\\.\pipe\<identifier>.sync.v1`, plus `-dev` for debug builds.
 - **Who can create it:** only the machine-wide process. It claims the name before synchronizing and

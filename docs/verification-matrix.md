@@ -1,5 +1,17 @@
 # Hardware verification matrix
 
+## Windows tray clients of machine-wide sync, 2026-11-05 (fork, `machine-service`)
+
+| Check | Automated coverage | Manual reproduction | Result |
+| --- | --- | --- | --- |
+| Each account's tray is a client: it mirrors the service and forwards changes, and never synchronizes itself | `machine_service` tests: frames and protocol validation; every registered command is forwarded or local, exactly once; authorization (reads open, acting needs the console session, configuration changes need the current revision); a real-pipe test with two clients (state on connect, a change reaches both with a new revision, which arrives before the response, a background session is refused, toasts reach only the console, a clean stop); a squatter blocks the pipe; an early stop still stops the server; one speaker settings reading is shared per change. | Run the service in session 0 as LocalService and set `MachineSync`. Install the tray in two accounts. Exercise both sync directions, a cap change, the tray's Night sound and Night schedule items, a change in one account appearing in the other's open settings window, start at sign-in per account, Night Mode toasts, the service stopped and started again, and a reboot. | Passed 2026-11-05 on the target PC: Windows 11, USB optical output, a real Sonos speaker, two accounts. The release client trusted the session-0 service and connected in both accounts. Changes reached the other account's open window without a click, start at sign-in stayed per account, there were no volume jumps across switches, and toasts appeared once. With the service stopped the tray read "Synchronization service unavailable" within about 1 s, and it reconnected about 2 s after a start or a reboot. Latency felt higher than with no tray (under 1 s to the speaker, about 2 s back); every client re-read the speaker settings on each change, now shared, and the latency is not yet re-measured. |
+
+Observed, not caused by this change:
+- A cap below the top of the mapping curve corrects higher local volumes down to the cap's local
+  equivalent (cap 50 holds Windows at 93 with the default curve), as ADR 0024 specifies.
+- Save schedule applies the current block even when the schedule is disabled. `apply_saved` does
+  this on purpose, as an explicit test of the grid.
+
 ## Windows machine-wide console core, 2026-11-04 (fork, `machine-service`)
 
 | Check | Automated coverage | Manual reproduction | Result |

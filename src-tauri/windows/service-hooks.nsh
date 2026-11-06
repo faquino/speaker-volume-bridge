@@ -53,6 +53,12 @@ Function un.onUninstFailed
   done:
 FunctionEnd
 
+; Closes every account's tray (the service in session 0 is stopped separately).
+!macro OasCloseTrays
+  nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /FI "IMAGENAME eq ${MAINBINARYNAME}.exe" /FI "SESSION ne 0"`
+  Pop $0
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   ; The directory page checks this, but /S and /P skip that page.
   Call OasInsideProgramFiles
@@ -66,6 +72,10 @@ FunctionEnd
   ; makes it automatic again. Debug builds name it <id>-dev.
   nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$s = Get-Service -Name '${BUNDLEID}','${BUNDLEID}-dev' -ErrorAction SilentlyContinue; foreach ($$x in $$s) { Set-Service -Name $$x.Name -StartupType Disabled -ErrorAction SilentlyContinue; if ($$x.Status -ne 'Stopped') { Stop-Service -Name $$x.Name -Force -ErrorAction SilentlyContinue; $$x.WaitForStatus('Stopped', '00:00:30') } }; Start-Sleep -Seconds 1"`
   Pop $0
+  ; Restart Manager cannot close processes in other sessions, and would
+  ; abort the install on another account's tray; they come back at the next
+  ; sign-in or from the Start menu.
+  !insertmacro OasCloseTrays
   ; The scheduled task from the console tests would hold the owner lock.
   nsExec::ExecToLog `"$SYSDIR\schtasks.exe" /End /TN "\oas-svc\console-localservice"`
   Pop $0
@@ -95,6 +105,7 @@ FunctionEnd
   ; service starts again (un.onUninstFailed). It is removed afterwards.
   StrCpy $OasService "${BUNDLEID}"
   ExecWait `"$INSTDIR\${MAINBINARYNAME}.exe" --stop-service`
+  !insertmacro OasCloseTrays
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

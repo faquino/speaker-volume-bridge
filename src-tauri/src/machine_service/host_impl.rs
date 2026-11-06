@@ -1,9 +1,10 @@
 use super::ipc::ServerMessage;
-use crate::{host::SyncHost, state::AppState};
+use crate::{host::SyncHost, runtime::SpeakerSettings, state::AppState};
 use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
+    future::Future,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -32,6 +33,13 @@ struct Inner {
     /// `speaker_gate`, never inside it.
     writes: tokio::sync::Mutex<()>,
     shutdown: watch::Sender<bool>,
+    /// Raised by every `speaker-settings-changed` and every change a client
+    /// makes; a reading taken at the current value is still good.
+    settings_generation: AtomicU64,
+    /// One reading of the speaker's settings, shared by every client that
+    /// asks for it after the same change, instead of one Sonos round trip
+    /// batch per tray and per settings window.
+    speaker_settings: tokio::sync::Mutex<Option<(u64, SpeakerSettings)>>,
 }
 
 impl ServiceHost {
@@ -47,6 +55,8 @@ impl ServiceHost {
             published_schedule: Mutex::default(),
             writes: tokio::sync::Mutex::new(()),
             shutdown,
+            settings_generation: AtomicU64::new(0),
+            speaker_settings: tokio::sync::Mutex::new(None),
         }));
         host.publish_configuration();
         host
@@ -122,6 +132,30 @@ impl ServiceHost {
         });
     }
 
+    /// The speaker's settings, read at most once per change: requests that
+    /// arrive together wait for the same reading.
+    pub async fn speaker_settings<F, R>(&self, read: F) -> SpeakerSettings
+    where
+        F: FnOnce() -> R,
+        R: Future<Output = SpeakerSettings>,
+    {
+        let mut cached = self.0.speaker_settings.lock().await;
+        let generation = self.0.settings_generation.load(Ordering::SeqCst);
+        if let Some((read_at, settings)) = *cached
+            && read_at == generation
+        {
+            return settings;
+        }
+        let settings = read().await;
+        *cached = Some((generation, settings));
+        settings
+    }
+
+    /// After a client acted on the speaker, the next request reads it again.
+    pub fn speaker_settings_changed(&self) {
+        self.0.settings_generation.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// The state a newly connected client starts from.
     pub fn welcome(&self) -> Option<ServerMessage> {
         let snapshot = self.0.state.snapshot.lock().ok()?.clone();
@@ -176,6 +210,7 @@ impl SyncHost for ServiceHost {
         match event {
             "runtime-status-changed" => self.record_status(&payload),
             "night-schedule-changed" if !self.schedule_changed(&payload) => return Ok(()),
+            "speaker-settings-changed" => self.speaker_settings_changed(),
             _ => {}
         }
         self.broadcast(ServerMessage::Event {
@@ -326,6 +361,35 @@ pub(super) mod tests {
             }
         }
         assert_eq!(relayed, 1);
+    }
+
+    #[tokio::test]
+    async fn speaker_settings_are_read_once_per_change() {
+        let host = host(AppConfiguration::default());
+        let reads = std::sync::atomic::AtomicU32::new(0);
+        let read = || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            SpeakerSettings {
+                loudness: Some(true),
+                ..SpeakerSettings::default()
+            }
+        };
+        // Two trays asking after the same change share one reading.
+        let (first, second) =
+            tokio::join!(host.speaker_settings(read), host.speaker_settings(read));
+        assert_eq!(first.loudness, Some(true));
+        assert_eq!(second, first);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+        host.emit("speaker-settings-changed", ()).unwrap();
+        host.speaker_settings(read).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+        host.speaker_settings_changed();
+        host.speaker_settings(read).await;
+        host.speaker_settings(read).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

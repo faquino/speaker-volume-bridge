@@ -53,8 +53,16 @@ pub async fn dispatch(
     if level != Access::Read && !caller.at_console() {
         return Err(READ_ONLY.into());
     }
-    if level != Access::Configure {
+    if level == Access::Read {
         return run(host, op, args).await.map(|value| Answer {
+            value,
+            revision: None,
+        });
+    }
+    if level == Access::Act {
+        let result = run(host, op, args).await;
+        host.speaker_settings_changed();
+        return result.map(|value| Answer {
             value,
             revision: None,
         });
@@ -64,6 +72,7 @@ pub async fn dispatch(
         return Err(STALE.into());
     }
     let result = run(host, op, args).await;
+    host.speaker_settings_changed();
     host.publish_configuration();
     let revision = host.revision();
     drop(writes);
@@ -168,7 +177,10 @@ async fn run(host: &ServiceHost, op: &str, args: Value) -> Result<Value, String>
         }
         "get_speaker_settings" => {
             arguments::<Nothing>(args)?;
-            value(Ok::<_, String>(commands::speaker_settings_of(state).await))
+            value(Ok::<_, String>(
+                host.speaker_settings(|| commands::speaker_settings_of(state))
+                    .await,
+            ))
         }
         "set_speaker_setting" => {
             let Toggle { setting, enabled } = arguments(args)?;

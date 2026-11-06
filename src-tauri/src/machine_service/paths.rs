@@ -17,6 +17,10 @@ impl ServicePaths {
         Ok(Self::new(PathBuf::from(base).join(identifier)))
     }
 
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     pub fn config(&self) -> PathBuf {
         self.root.join("config.json")
     }

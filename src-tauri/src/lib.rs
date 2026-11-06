@@ -61,7 +61,9 @@ pub fn run() {
     let mut context = tauri::generate_context!();
     configure_identity(&mut context, ui_demo_enabled());
     #[cfg(all(windows, feature = "machine-service"))]
-    if let Some(code) = machine_service::run_from_args(&context.config().identifier) {
+    if let Some(code) =
+        machine_service::run_from_args(&context.config().identifier, &context.package_info().name)
+    {
         std::process::exit(code);
     }
     #[cfg(all(target_os = "macos", feature = "native-updater-acceptance"))]

@@ -19,6 +19,13 @@ pub enum ServiceConfigError {
 /// `ConfigStore::load_or_default`, a missing or invalid file is an error and is
 /// left in place: a service must not fall back to defaults unnoticed.
 pub fn load(path: &Path) -> Result<AppConfiguration, ServiceConfigError> {
+    let configuration = read(path)?;
+    check(&configuration)?;
+    Ok(configuration)
+}
+
+/// Reads and validates a configuration without the machine rules of `check`.
+pub fn read(path: &Path) -> Result<AppConfiguration, ServiceConfigError> {
     let unreadable = |error: ConfigError| ServiceConfigError::Unreadable {
         path: path.display().to_string(),
         error,
@@ -33,7 +40,6 @@ pub fn load(path: &Path) -> Result<AppConfiguration, ServiceConfigError> {
     let configuration: AppConfiguration =
         serde_json::from_slice(&bytes).map_err(|error| unreadable(error.into()))?;
     configuration.validate().map_err(unreadable)?;
-    check(&configuration)?;
     Ok(configuration)
 }
 

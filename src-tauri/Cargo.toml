@@ -13,7 +13,7 @@ ui-demo = []
 ui-windows = ["ui-demo"]
 ui-macos = ["ui-demo"]
 ui-ubuntu = ["ui-demo"]
-machine-service = ["tokio/signal", "windows/Win32_System_Console", "windows/Win32_Security", "windows/Win32_Security_Authorization", "windows/Win32_System_Pipes"]
+machine-service = ["dep:windows-service", "tokio/signal", "windows/Win32_System_Console", "windows/Win32_Security", "windows/Win32_Security_Authorization", "windows/Win32_System_Pipes"]
 native-updater-acceptance = ["dep:tauri-plugin-updater", "tauri-plugin-updater/native-acceptance-diagnostics", "dep:flate2", "dep:tar", "dep:plist"]
 
 [build-dependencies]
@@ -51,6 +51,7 @@ url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62.2"
+windows-service = { version = "0.8.1", optional = true }
 winreg = "0.56"
 dunce = "1"
 windows = { workspace = true, features = ["ApplicationModel", "Data_Xml_Dom", "UI_Notifications", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_Threading","Win32_Globalization", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_UI_Notifications", "Win32_System_Com", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }

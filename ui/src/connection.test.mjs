@@ -31,3 +31,7 @@ test('setup and unavailable runtime states are disconnected', () => {
 test('a background Windows session shows the paused label', () => {
   assert.equal(connectionLabel('sessionPaused'), 'Paused: another user session is active');
 });
+
+test('a tray client that cannot reach the service says so', () => {
+  assert.equal(connectionLabel('serviceUnavailable'), 'Synchronization service unavailable');
+});

@@ -2,11 +2,15 @@
 //! a window or tray, reads one configuration under `%ProgramData%`, and owns
 //! the speaker for every account on the computer. Fork-owned; see
 //! `docs/fork/windows-machine-service.md`.
+pub mod client;
 mod config;
 mod console;
+mod dispatch;
 mod host_impl;
+mod ipc;
 mod lock;
 mod paths;
+mod server;
 
 use crate::{
     config::{AppConfiguration, ConfigStore},
@@ -147,6 +151,17 @@ async fn console_main(identifier: &str) -> i32 {
         configuration,
         unused_guard,
     ));
+    // Claim the pipe before synchronizing: without it no tray could follow.
+    let listener = match server::Listener::bind(ipc::pipe_name(identifier)) {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::error!(%error, "unable to open the tray pipe");
+            eprintln!("Unable to open the tray pipe: {error}");
+            return EXIT_FAILURE;
+        }
+    };
+    let serving =
+        tauri::async_runtime::spawn(listener.serve(host.clone(), ipc::win32::console_session));
     host.app_state().start_runtime(host.clone());
     night_schedule::start(host.clone());
     eprintln!(
@@ -155,6 +170,14 @@ async fn console_main(identifier: &str) -> i32 {
     );
     signals.first().await;
     tracing::info!("stopping machine-wide synchronization");
+    host.begin_shutdown();
+    let mut serving = serving;
+    if tokio::time::timeout(Duration::from_secs(2), &mut serving)
+        .await
+        .is_err()
+    {
+        serving.abort();
+    }
     host.app_state().stop_runtime();
     if !host.stopped(SHUTDOWN_TIMEOUT).await {
         tracing::warn!("synchronization workers did not stop in time");

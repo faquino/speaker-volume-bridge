@@ -21,6 +21,87 @@ pub trait SyncHost: Clone + Send + Sync + 'static {
     async fn notify(&self, title: &str, body: &str);
 }
 
+/// Fork: shown when a tray client cannot reach machine-wide synchronization.
+pub const SERVICE_UNAVAILABLE: &str = "Synchronization service unavailable";
+
+/// Starts synchronization in this process, unless machine-wide
+/// synchronization owns the speaker; the tray is then its client instead.
+pub fn start_sync_workers(app: &AppHandle) {
+    #[cfg(all(windows, feature = "machine-service"))]
+    if crate::machine_service::client::start(app) {
+        return;
+    }
+    #[cfg(windows)]
+    crate::session_gate::install(app);
+    app.app_state().start_runtime(app.clone());
+    crate::night_schedule::start(app.clone());
+}
+
+fn client_mode<R: Runtime>(app: &AppHandle<R>) -> bool {
+    #[cfg(all(windows, feature = "machine-service"))]
+    return crate::machine_service::client::active(app);
+    #[cfg(not(all(windows, feature = "machine-service")))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+/// Wraps the generated command handler so a tray client forwards the
+/// commands the service runs.
+pub fn route<F>(generated: F) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static
+where
+    F: Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static,
+{
+    move |invoke| {
+        #[cfg(all(windows, feature = "machine-service"))]
+        let Some(invoke) = crate::machine_service::client::intercept(invoke) else {
+            return true;
+        };
+        generated(invoke)
+    }
+}
+
+/// The tray's Night schedule toggle.
+pub async fn enable_night_schedule<R: Runtime>(
+    app: &AppHandle<R>,
+    enabled: bool,
+) -> Result<crate::state::UiSnapshot, String> {
+    #[cfg(all(windows, feature = "machine-service"))]
+    if client_mode(app) {
+        return crate::machine_service::client::enable_night_schedule(app, enabled).await;
+    }
+    crate::commands::enable_night_schedule_on(app, enabled).await
+}
+
+/// The tray's speaker switches, after its own lock checks.
+pub async fn set_speaker_setting<R: Runtime>(
+    app: &AppHandle<R>,
+    current: crate::config::AppConfiguration,
+    setting: crate::runtime::SpeakerSetting,
+    enabled: bool,
+) -> Result<(), String> {
+    #[cfg(all(windows, feature = "machine-service"))]
+    if client_mode(app) {
+        return crate::machine_service::client::set_speaker_setting(app, setting, enabled).await;
+    }
+    let _ = app;
+    crate::runtime::set_speaker_setting(current, setting, enabled).await
+}
+
+/// The speaker settings the tray menu shows.
+pub async fn speaker_settings<R: Runtime>(
+    app: &AppHandle<R>,
+    configuration: crate::config::AppConfiguration,
+) -> crate::runtime::SpeakerSettings {
+    #[cfg(all(windows, feature = "machine-service"))]
+    if client_mode(app) {
+        return crate::machine_service::client::speaker_settings(app).await;
+    }
+    let _ = app;
+    crate::runtime::speaker_settings(configuration).await
+}
+
 #[async_trait]
 impl<R: Runtime> SyncHost for AppHandle<R> {
     fn emit<S: Serialize + Clone>(&self, event: &str, payload: S) -> tauri::Result<()> {
@@ -40,7 +121,8 @@ impl<R: Runtime> SyncHost for AppHandle<R> {
     }
 
     fn session_paused(&self) -> bool {
-        crate::session_gate::paused(self)
+        // A tray client never runs a runtime of its own.
+        crate::session_gate::paused(self) || client_mode(self)
     }
 
     async fn notifications_permitted(&self, request: bool) -> bool {

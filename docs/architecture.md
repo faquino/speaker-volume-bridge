@@ -72,8 +72,10 @@ and vertical resizing.
     through it, so they do not depend on a Tauri app handle.
   - fork only, Windows, feature `machine-service` (`machine_service/`): `--console`
     runs the same workers through a headless `SyncHost`, with a configuration under
-    `%ProgramData%` and an exclusive owner lock. See
-    `docs/fork/windows-machine-service.md`.
+    `%ProgramData%` and an exclusive owner lock. It serves a local pipe. When the machine
+    is set up for it, each account's tray is a client of that pipe: `host::route` forwards
+    the service's commands, and `AppState` mirrors the service instead of running a
+    runtime. See `docs/fork/windows-machine-service.md`.
 
 ## Runtime lifecycle
 

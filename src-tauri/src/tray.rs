@@ -1,5 +1,5 @@
 use crate::{
-    runtime::{self, SpeakerSetting, SpeakerSettings},
+    runtime::{SpeakerSetting, SpeakerSettings},
     state::{AppState, UiStatus},
 };
 use std::sync::{
@@ -155,7 +155,7 @@ pub(crate) fn refresh_speaker_controls<R: Runtime>(app: &AppHandle<R>) {
             .as_ref()
             .and_then(|value| value.selected_sonos_id.clone());
         let settings = match configuration {
-            Some(configuration) => runtime::speaker_settings(configuration).await,
+            Some(configuration) => crate::host::speaker_settings(&app, configuration).await,
             None => SpeakerSettings::default(),
         };
         let handle = app.clone();
@@ -314,8 +314,7 @@ fn toggle_schedule<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
-        if let Err(error) =
-            crate::commands::enable_night_schedule(enabled, state.clone(), app.clone()).await
+        if let Err(error) = crate::host::enable_night_schedule(&app, enabled).await
             && let Ok(mut status) = state.schedule_status.lock()
         {
             status.message = error;
@@ -387,7 +386,7 @@ fn toggle_speaker_setting<R: Runtime>(app: &AppHandle<R>, setting: SpeakerSettin
                 let _ = app.emit("open-night-schedule", ());
                 return;
             }
-            let _ = runtime::set_speaker_setting(current, setting, enabled).await;
+            let _ = crate::host::set_speaker_setting(&app, current, setting, enabled).await;
             refresh_speaker_controls(&app);
         });
     }
@@ -441,6 +440,8 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
     let connection = connection_state(&snapshot.status);
     let status = if matches!(snapshot.status, UiStatus::SessionPaused) {
         crate::session_gate::PAUSED_MESSAGE.to_owned()
+    } else if matches!(snapshot.status, UiStatus::ServiceUnavailable) {
+        crate::host::SERVICE_UNAVAILABLE.to_owned()
     } else {
         format!("State: {}", connection_label(connection))
     };
@@ -491,7 +492,8 @@ fn connection_state(status: &UiStatus) -> ConnectionState {
         | UiStatus::UnsupportedLocalDevice
         | UiStatus::ConfigurationRequired
         | UiStatus::Error
-        | UiStatus::SessionPaused => ConnectionState::Disconnected,
+        | UiStatus::SessionPaused
+        | UiStatus::ServiceUnavailable => ConnectionState::Disconnected,
     }
 }
 

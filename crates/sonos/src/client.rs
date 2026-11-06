@@ -3,7 +3,7 @@ use crate::{
     discovery::{response_bytes, retrieve_device, validate_local_url},
     event::first_text,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use speaker_volume_bridge_domain::{MuteState, SonosVolume};
 use std::time::Duration;
 use url::Url;
@@ -57,7 +57,7 @@ pub struct SonosClient {
 
 /// A successful read confirms support even when its value is false or zero.
 /// Failures are retryable unless the device explicitly rejects the action.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FeatureAvailability {
     Supported,
@@ -80,7 +80,7 @@ impl FeatureAvailability {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeakerCapabilities {
     pub loudness: FeatureAvailability,
@@ -91,7 +91,7 @@ pub struct SpeakerCapabilities {
     pub bass: FeatureAvailability,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeakerSettings {
     pub loudness: Option<bool>,

@@ -4,9 +4,10 @@ Fork-only. With the `machine-service` cargo feature, one process synchronizes th
 account on the computer. Per-account tray apps then no longer compete for it. The session gate (ADR
 0901) is the stopgap until then.
 
-This page covers the console mode, which is the core that the Windows service will run later. The
-service (SCM) registration, the IPC that turns each tray into a client, the per-machine installer, the
-ProgramData ACLs and the firewall rule are later steps and are not built yet.
+This page covers the console mode, which is the core that the Windows service will run later, and
+the pipe that turns each account's tray into a client of it. The service (SCM) registration, the
+per-machine installer, the ProgramData ACLs and the firewall rule are later steps and are not built
+yet.
 
 ## What `--console` does
 
@@ -41,6 +42,49 @@ for a plain `cargo build`, plus `.ui-demo` for demo builds.
 
 Verified on the target PC in an interactive console and in session 0 as LocalService, including a
 24-hour run. Results are in `docs/verification-matrix.md`.
+
+## Tray clients
+
+When `HKLM\SOFTWARE\<identifier>` has a non-zero DWORD value `MachineSync`, the desktop app in every
+account becomes a client of the machine-wide process:
+- It never synchronizes itself: no runtime, no Night Mode worker and no session gate. Its settings
+  window and tray mirror the service over a local pipe.
+- When the service cannot be reached, the status reads "Synchronization service unavailable", and
+  the app retries every 2 seconds. It never falls back to synchronizing in its own process.
+
+The installer will set `MachineSync` later; for now set it by hand, from an elevated prompt:
+
+```powershell
+New-Item "HKLM:\SOFTWARE\<identifier>" -Force | Out-Null
+New-ItemProperty "HKLM:\SOFTWARE\<identifier>" -Name MachineSync -Value 1 -PropertyType DWord -Force
+```
+
+Debug builds also enter client mode when the environment variable `OAS_MACHINE_SYNC` is `1`, so a
+developer can try it without changing HKLM.
+
+The pipe:
+- **Name:** `\\.\pipe\<identifier>.sync.v1`, plus `-dev` for debug builds.
+- **Who can create it:** only the machine-wide process. It claims the name before synchronizing and
+  exits with code 1 if anyone already holds it.
+- **Who can connect:** local interactive accounts, with read and write access but without the right
+  to add server instances.
+- **Server check:** release clients only talk to a server in session 0, so an interactive
+  `--console` serves only debug clients.
+
+What a client may do:
+- Read status, settings, diagnostics, outputs and speakers, from any account.
+- Act on the speaker or change settings, only from the account at the console. The service checks
+  the caller's session on every request.
+- Change settings only against the current revision. A request made after the settings changed
+  elsewhere is refused with "Settings were changed from another account", and the window reloads.
+- Starting at sign-in stays a per-account setting, kept in that account's own settings. An account
+  that is not at the console can still change it.
+- Night Mode toasts appear only in the console session, and only when that account allows
+  notifications.
+
+Fifteen commands go to the service (`ipc::FORWARDED`). The status and schedule reads come from the
+mirror, and everything else stays in the account (updates, URLs, window navigation, clock format).
+A test checks that every registered command is in exactly one list.
 
 ## Importing a configuration
 

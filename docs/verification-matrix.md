@@ -1,5 +1,18 @@
 # Hardware verification matrix
 
+## Windows service and per-machine installer, 2026-11-06 to 2026-11-09 (fork, `machine-service`)
+
+| Check | Automated coverage | Manual reproduction | Result |
+| --- | --- | --- | --- |
+| The service synchronizes for every account from the computer start, and the per-machine installer sets it up | `machine_service` tests: parsing of the service commands; a missing or incomplete configuration starts unconfigured, and a configuration saved while unconfigured still starts; invalid JSON stops with code 3; the client trusts only the pipe server whose process the service manager reports. Local build of the per-machine installer with the hooks. Not covered in CI: the service manager, the installer hooks, the sign-in screen. | Uninstall the per-user app in every account, keeping its data. Run the per-machine installer from one account. Check the service settings, the data folder permissions, the firewall rule and `MachineSync`. Open the tray in both accounts. Restart and press the volume keys on the sign-in screen before anyone signs in. Stop and start the service, end its process by force, reinstall over the top with both trays open, and use the computer for a few days. | Passed 2026-11-06 to 2026-11-09 on the target PC: Windows 11, USB optical output, a real Sonos speaker, two accounts. The service ran as LocalService, automatic, depending on the audio service, restarting after 5, 30 and 60 s, and accepting preshutdown. The existing data folder was kept, with SYSTEM and administrators full, LocalService modify, nobody else, and there was one firewall rule (local subnet, private and domain). It synchronized 23 ms after the install, and both accounts' trays connected, the second from the all-users Start menu entry. Over 9 computer starts, it synchronized before anyone signed in, each time 41 s after it started, and the volume keys on the sign-in screen moved the speaker. Trays that start at sign-in connected within 0.1 s. A stop showed in the trays at once, and they reconnected within 0.25 s of the start. After a forced end, the service manager restarted it after 5.0 s and the trays reconnected about 1 s later; a second one 8 minutes later waited 30 s, as configured. A reinstall over the top had the service running again within 5 s. It closed the other account's tray, which reconnected when opened again. Over 2.6 days with 6 sleeps (the longest 2 h 17 min) there was no reconnect outside computer starts and no crash. Two Night schedule saves from a tray reached the machine configuration. On one start the fixed output appeared late and was attached on the next attempt. Not reported: the latency and the number of Start menu entries. |
+
+Observed, not caused by this change:
+- At every computer start the first five attempts failed while the network was not ready, so
+  synchronizing took the full 41 s of backoff instead of starting once the network came up.
+- Uninstalling the per-user app leaves the firewall rules Windows added when each account allowed
+  it through (inbound from any address on private networks, to a path in that account's folder).
+  The runbook now says how to remove them.
+
 ## Windows tray clients of machine-wide sync, 2026-11-05 (fork, `machine-service`)
 
 | Check | Automated coverage | Manual reproduction | Result |

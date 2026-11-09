@@ -29,7 +29,7 @@ use tokio::sync::{mpsc, oneshot};
 
 /// `HKLM\SOFTWARE\<identifier>`, value `MachineSync` (DWORD, non-zero): set by
 /// whoever installs machine-wide synchronization, readable by every account.
-const MACHINE_SYNC_VALUE: &str = "MachineSync";
+pub(super) const MACHINE_SYNC_VALUE: &str = "MachineSync";
 const RECONNECT: Duration = Duration::from_secs(2);
 /// Speaker requests can take several Sonos round trips (resolve, SOAP).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -142,7 +142,7 @@ pub fn start(app: &AppHandle) -> bool {
     disconnected(app);
     let handle = app.clone();
     tauri::async_runtime::spawn(async move { refresh_permission(&handle).await });
-    tauri::async_runtime::spawn(run(app.clone(), pipe_name(&identifier), requests));
+    tauri::async_runtime::spawn(run(app.clone(), identifier, requests));
     true
 }
 
@@ -150,12 +150,17 @@ pub fn active<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.try_state::<Client>().is_some()
 }
 
-async fn run<R: Runtime>(app: AppHandle<R>, name: String, mut requests: mpsc::Receiver<Outgoing>) {
+async fn run<R: Runtime>(
+    app: AppHandle<R>,
+    identifier: String,
+    mut requests: mpsc::Receiver<Outgoing>,
+) {
+    let name = pipe_name(&identifier);
     // Retries every 2 s; log each kind of failure once, not every attempt.
     let mut last_problem = None;
     loop {
         let problem = match win32::connect(&name).await {
-            Ok(pipe) => session(&app, pipe, &mut requests)
+            Ok(pipe) => session(&app, &identifier, pipe, &mut requests)
                 .await
                 .err()
                 .map(|error| format!("service connection ended: {error}")),
@@ -193,17 +198,13 @@ async fn run<R: Runtime>(app: AppHandle<R>, name: String, mut requests: mpsc::Re
 
 async fn session<R: Runtime>(
     app: &AppHandle<R>,
+    identifier: &str,
     pipe: tokio::net::windows::named_pipe::NamedPipeClient,
     requests: &mut mpsc::Receiver<Outgoing>,
 ) -> io::Result<()> {
-    // Anyone could create a pipe of the same name while the service is not
-    // running. A service runs in session 0, and its pipe belongs to a service
-    // account or the administrators, which a standard user's process cannot
-    // achieve. Debug builds allow an interactive `--console`.
-    if !cfg!(debug_assertions)
-        && (win32::server_session(&pipe)? != 0 || !win32::server_owned_by_system(&pipe)?)
-    {
-        return Err(io::Error::other("the pipe is not served by the service"));
+    // Debug builds allow an interactive `--console`.
+    if !cfg!(debug_assertions) {
+        verify_server(identifier, &pipe)?;
     }
     let (mut reader, mut writer) = tokio::io::split(pipe);
     write_frame(&mut writer, &ClientMessage::Hello { protocol: PROTOCOL }).await?;
@@ -273,6 +274,31 @@ async fn session<R: Runtime>(
         let _ = reply.send(Err(SERVICE_UNAVAILABLE.into()));
     }
     result
+}
+
+/// Anyone could create a pipe of the same name while the service is not
+/// running. With the service installed, only its own process may serve the
+/// pipe. Without it (a `--console` scheduled task), the server must run in
+/// session 0 and its pipe belong to a service account or the administrators,
+/// which a standard user's process cannot achieve.
+fn verify_server(
+    identifier: &str,
+    pipe: &tokio::net::windows::named_pipe::NamedPipeClient,
+) -> io::Result<()> {
+    let trusted = match super::scm::installed(identifier)? {
+        super::scm::Installed::Running { process_id } => {
+            win32::server_process_id(pipe)? == process_id
+        }
+        super::scm::Installed::NotRunning => false,
+        super::scm::Installed::No => {
+            win32::server_session(pipe)? == 0 && win32::server_owned_by_system(pipe)?
+        }
+    };
+    if trusted {
+        Ok(())
+    } else {
+        Err(io::Error::other("the pipe is not served by the service"))
+    }
 }
 
 fn overlay(client: &Client, configuration: &mut AppConfiguration) {

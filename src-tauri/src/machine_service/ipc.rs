@@ -193,7 +193,10 @@ pub mod win32 {
             WinLocalSystemSid,
         },
         System::{
-            Pipes::{GetNamedPipeClientSessionId, GetNamedPipeServerSessionId},
+            Pipes::{
+                GetNamedPipeClientSessionId, GetNamedPipeServerProcessId,
+                GetNamedPipeServerSessionId,
+            },
             RemoteDesktop::WTSGetActiveConsoleSessionId,
         },
     };
@@ -350,6 +353,17 @@ pub mod win32 {
         unsafe { GetNamedPipeServerSessionId(HANDLE(pipe.as_raw_handle()), &raw mut session) }
             .map_err(io::Error::other)?;
         Ok(session)
+    }
+
+    /// The process that serves the pipe a client connected to.
+    #[allow(unsafe_code)] // Read-only query on a live pipe handle.
+    pub fn server_process_id(pipe: &NamedPipeClient) -> io::Result<u32> {
+        let mut process = 0_u32;
+        // SAFETY: the handle is borrowed from a live client and `process` is
+        // a writable local.
+        unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &raw mut process) }
+            .map_err(io::Error::other)?;
+        Ok(process)
     }
 
     #[allow(unsafe_code)] // Argument-free session query.

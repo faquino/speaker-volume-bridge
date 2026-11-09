@@ -4,18 +4,23 @@ Fork-only. With the `machine-service` cargo feature, one process synchronizes th
 account on the computer. Per-account tray apps then no longer compete for it. The session gate (ADR
 0901) is the stopgap until then.
 
-This page covers the console mode, which is the core that the Windows service will run later, and
-the pipe that turns each account's tray into a client of it. The service (SCM) registration, the
-per-machine installer, the ProgramData ACLs and the firewall rule are later steps and are not built
-yet.
+This page covers:
+- the core, which runs as a Windows service or, for tests, in a console;
+- the pipe that turns each account's tray into a client of it;
+- the per-machine installer that sets all of this up.
 
 ## What `--console` does
 
 `oas-volume-bridge.exe --console` starts without a window or tray:
 
-1. It loads `%ProgramData%\<identifier>\config.json` strictly. A missing or invalid file is an error
-   and stays where it is. Unlike the desktop app, nothing is renamed to `.corrupt` and there is no
-   fallback to defaults.
+1. It loads `%ProgramData%\<identifier>\config.json` strictly. An unreadable or invalid file is an
+   error and stays where it is: unlike the desktop app, nothing is renamed to `.corrupt` and there is
+   no fallback to defaults. It starts unconfigured (status `configurationRequired`) in two cases:
+   - the file does not exist yet;
+   - the file lacks a speaker or a fixed output. That can happen after a reset or a schedule change
+     made while unconfigured. Its other settings are kept, but no speaker is used.
+
+   A tray at the console then completes the configuration. Nothing is written until it does.
 2. It requires a selected speaker and a **fixed output**. Following the default output is rejected,
    because in session 0 the default output is not the one a person chose, and Windows moves it when
    the USB output is unplugged (spike results G4 and G7 in `session0-spike.md`). If the fixed output
@@ -29,7 +34,8 @@ yet.
 5. It runs the same runtime supervisor and Night Mode worker as the desktop app, through the
    `SyncHost` seam (`src-tauri/src/host.rs`). The machine host never pauses for a session switch, has
    no tray and shows no toasts.
-6. On Ctrl+C, Ctrl+Break or closing the console window, it stops the runtime. It then waits up to
+6. On Ctrl+C, Ctrl+Break or closing the console window (or a stop from the service manager, see
+   below), it stops the runtime. It then waits up to
    4 s for both workers to return, flushes the log and exits with code 0. Without a console, for
    example as a scheduled task, it runs until it is stopped from outside.
 
@@ -52,11 +58,11 @@ account becomes a client of the machine-wide process:
 - When the service cannot be reached, the status reads "Synchronization service unavailable", and
   the app retries every 2 seconds. It never falls back to synchronizing in its own process.
 
-The installer will set `MachineSync` later; for now set it by hand, from an elevated prompt:
+The per-machine installer sets `MachineSync`. To set it by hand, from an elevated prompt (`reg.exe`,
+because `New-Item -Force` fails on a key that already exists with other permissions):
 
 ```powershell
-New-Item "HKLM:\SOFTWARE\<identifier>" -Force | Out-Null
-New-ItemProperty "HKLM:\SOFTWARE\<identifier>" -Name MachineSync -Value 1 -PropertyType DWord -Force
+reg add "HKLM\SOFTWARE\<identifier>" /v MachineSync /t REG_DWORD /d 1 /f
 ```
 
 Debug builds also enter client mode when the environment variable `OAS_MACHINE_SYNC` is `1`, so a
@@ -68,8 +74,10 @@ The pipe:
   exits with code 1 if anyone already holds it.
 - **Who can connect:** local interactive accounts, with read and write access but without the right
   to add server instances.
-- **Server check:** release clients only talk to a server in session 0, so an interactive
-  `--console` serves only debug clients.
+- **Server check:** with the service installed, release clients only talk to the service's own
+  process; the service manager reports its process id to every account. Without the service (a
+  `--console` scheduled task), the server must run in session 0 and its pipe must belong to a
+  service account or the administrators. An interactive `--console` serves only debug clients.
 
 What a client may do:
 - Read status, settings, diagnostics, outputs and speakers, from any account.
@@ -85,6 +93,85 @@ What a client may do:
 Fifteen commands go to the service (`ipc::FORWARDED`). The status and schedule reads come from the
 mirror, and everything else stays in the account (updates, URLs, window navigation, clock format).
 A test checks that every registered command is in exactly one list.
+
+## Windows service
+
+The same executable runs as a service with `--service`. The service manager starts it, and it stops
+cleanly on STOP or PRESHUTDOWN. Three commands manage it, from an elevated prompt:
+
+```powershell
+oas-volume-bridge.exe --install-service    # install or update, then start and wait until it runs
+oas-volume-bridge.exe --stop-service       # stop and wait
+oas-volume-bridge.exe --uninstall-service  # stop and remove
+```
+
+How it is set up:
+- **Name:** the identifier (`-dev` for debug builds).
+- **Account:** NT AUTHORITY\LocalService. It starts automatically and depends on the Windows audio
+  service.
+- **Location:** the executable must be in Program Files. Elsewhere `--install-service` refuses,
+  because the service runs whatever sits at that path.
+- **Crashes:** a crash, including a Rust panic (exit 70), restarts it after 5, 30 and 60 s, with
+  the count reset after a day. A refused configuration (exit 3) or another owner (exit 4) stops it
+  with that code and does not restart it, so it does not loop.
+- **Stopping:** on STOP or PRESHUTDOWN (15 s) the service reports "stop pending" from the control
+  handler itself before anything else. windows-service frees the handler after a stop, so no
+  further control may reach it.
+- **Resume:** after sleep, the Night Mode worker reconciles at once.
+
+## Per-machine installer
+
+`scripts/fork/build-windows-service.ps1` builds it with the overlays `tauri.fork.conf.json` and
+`tauri.machine-service.conf.json` (feature `machine-service`, NSIS `perMachine`, hooks in
+`src-tauri/windows/service-hooks.nsh`). It needs an administrator and installs to Program Files only.
+
+The elevated work that touches files, permissions or the firewall is in the executable, not in NSIS.
+`--install-service` does it in this order:
+1. **Data folder.** It takes over `%ProgramData%\<identifier>` only if it is a real folder owned by
+   SYSTEM or the administrators. Anything else is moved aside, such as a folder a standard user
+   created first or a link. It then sets the permissions: SYSTEM and administrators full,
+   LocalService modify, nobody else.
+2. **Settings.** It imports the installing account's desktop settings if there is no machine
+   configuration yet.
+3. **Service.** It installs or updates the service.
+4. **Firewall.** It replaces any rules for the executable with one Allow rule from the local subnet,
+   on private and domain networks, using netsh from System32 by full path.
+5. **Start.** It starts the service and waits for it.
+6. **`MachineSync`.** It sets this only if the service runs. If it does not, it clears it, so the
+   trays keep synchronizing on their own.
+
+`--uninstall-service` undoes steps 3 to 6.
+
+The NSIS hooks (`service-hooks.nsh`) only do what has to happen around the file copy:
+- **Before files are replaced:**
+  - refuse a location outside Program Files, including with `/S` or `/P`, which skip the directory
+    page;
+  - set the service to disabled and stop it, so a pending crash restart cannot start it mid-copy;
+  - remove the `\oas-svc\` test task, which would hold the owner lock.
+- **After install:** add an all-users Start menu entry, then run `--install-service`. If that fails,
+  show a warning (not with `/S`) and return its code.
+- **Uninstall:**
+  - first only stop the service, so a cancelled uninstall starts it again;
+  - afterwards delete the service, the firewall rule and `MachineSync` with system tools, by full
+    path;
+  - delete the ProgramData folder only when "Delete the application data" is ticked;
+  - for an update, only stop it.
+- **An aborted install** makes the service automatic again and starts it.
+
+Not handled by the installer:
+- **Per-user installs.** A per-machine install cannot see an earlier per-user install. Uninstall
+  that in every account first, keeping its data. That uninstall leaves behind the firewall rules
+  Windows added when the account allowed the app through, which admit any address to that path.
+  Remove them from an elevated prompt:
+  ```powershell
+  Get-NetFirewallApplicationFilter |
+      Where-Object Program -like '*\AppData\Local\OAS Volume Bridge\oas-volume-bridge.exe' |
+      Get-NetFirewallRule | Remove-NetFirewallRule
+  ```
+- **Start at sign-in.** Each account's tray turns it on from Settings, as before. The tray retargets
+  an old start-at-sign-in entry at the new location the first time it runs.
+- **Trays in other sessions.** The installer closes them, and they come back at the next sign-in or
+  from the Start menu.
 
 ## Importing a configuration
 
@@ -107,8 +194,9 @@ cleared in the machine copy, because starting at sign-in is a per-account choice
 | 0 | Stopped cleanly, or imported |
 | 1 | I/O failure (paths, log folder, writing the configuration) |
 | 2 | Bad arguments |
-| 3 | Configuration missing, invalid or not usable machine-wide |
+| 3 | Configuration invalid or not usable machine-wide (for an import, also missing) |
 | 4 | Another process owns machine-wide synchronization |
+| 70 | The service panicked; the service manager restarts it |
 
 ## Building and running
 

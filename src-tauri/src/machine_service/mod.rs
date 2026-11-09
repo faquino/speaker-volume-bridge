@@ -7,10 +7,13 @@ mod config;
 mod console;
 mod dispatch;
 mod host_impl;
+mod install;
 mod ipc;
 mod lock;
 mod paths;
+mod scm;
 mod server;
+mod setup;
 
 use crate::{
     config::{AppConfiguration, ConfigStore},
@@ -22,7 +25,8 @@ use config::ServiceConfigError;
 use host_impl::ServiceHost;
 use lock::{LockError, OwnerLock};
 use paths::ServicePaths;
-use std::{ffi::OsString, path::PathBuf, time::Duration};
+use std::{ffi::OsString, future::Future, path::PathBuf, sync::Arc, time::Duration};
+use tokio::sync::Notify;
 
 const EXIT_OK: i32 = 0;
 const EXIT_FAILURE: i32 = 1;
@@ -34,22 +38,33 @@ const EXIT_BUSY: i32 = 4;
 /// stays inside the roughly 5 s Windows allows after a console close event.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(4);
 
-const USAGE: &str = "usage: --console | --import-config [--from <config.json>] [--force]";
+const USAGE: &str = "usage: --console | --service | --install-service | --stop-service | --uninstall-service | --import-config [--from <config.json>] [--force]";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Console,
+    Service,
+    InstallService,
+    StopService,
+    UninstallService,
     ImportConfig { from: Option<PathBuf>, force: bool },
 }
 
 /// Runs a machine-service command when the arguments ask for one, and returns
 /// its exit code. `None` means the desktop app should start as usual.
-pub fn run_from_args(identifier: &str) -> Option<i32> {
+pub fn run_from_args(identifier: &str, product_name: &str) -> Option<i32> {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     let command = parse(&arguments)?;
-    console::attach_parent();
+    // The Service Control Manager gives a service no console to attach to.
+    if command != Ok(Command::Service) {
+        console::attach_parent();
+    }
     Some(match command {
         Ok(Command::Console) => run_console(identifier),
+        Ok(Command::Service) => scm::run(identifier),
+        Ok(Command::InstallService) => install::install(identifier, product_name),
+        Ok(Command::StopService) => install::stop(identifier),
+        Ok(Command::UninstallService) => install::uninstall(identifier, product_name),
         Ok(Command::ImportConfig { from, force }) => import_config(identifier, from, force),
         Err(message) => {
             eprintln!("{message}\n{USAGE}");
@@ -67,6 +82,18 @@ fn parse(arguments: &[OsString]) -> Option<Result<Command, String>> {
             Err("--console takes no arguments".into())
         }),
         "--import-config" => Some(parse_import(rest)),
+        flag @ ("--service" | "--install-service" | "--stop-service" | "--uninstall-service") => {
+            Some(if rest.is_empty() {
+                Ok(match flag {
+                    "--service" => Command::Service,
+                    "--install-service" => Command::InstallService,
+                    "--stop-service" => Command::StopService,
+                    _ => Command::UninstallService,
+                })
+            } else {
+                Err(format!("{flag} takes no arguments"))
+            })
+        }
         _ => None,
     }
 }
@@ -94,13 +121,49 @@ fn parse_import(arguments: &[OsString]) -> Result<Command, String> {
 }
 
 fn run_console(identifier: &str) -> i32 {
-    tauri::async_runtime::block_on(console_main(identifier))
+    tauri::async_runtime::block_on(async {
+        // Listen first: an early Ctrl+C is then held until startup finishes,
+        // and a second one during the stop wait does not end the process.
+        let mut signals = console::Signals::listen();
+        let code = run_core(identifier, signals.first(), Lifecycle::console()).await;
+        drop(signals);
+        code
+    })
 }
 
-async fn console_main(identifier: &str) -> i32 {
-    // Listen first: an early Ctrl+C is then held until startup finishes, and
-    // a second one during the stop wait does not end the process.
-    let mut signals = console::Signals::listen();
+/// How the core reports its progress to whoever started it: nothing for a
+/// console, the Service Control Manager for a service.
+pub(crate) struct Lifecycle {
+    service: bool,
+    running: Box<dyn FnOnce() + Send>,
+    stopping: Box<dyn FnOnce() + Send>,
+    /// Signalled when the computer resumes from sleep.
+    resume: Option<Arc<Notify>>,
+}
+
+impl Lifecycle {
+    fn console() -> Self {
+        Self {
+            service: false,
+            running: Box::new(|| {}),
+            stopping: Box::new(|| {}),
+            resume: None,
+        }
+    }
+}
+
+/// Machine-wide synchronization from start to clean stop; `stop` completes
+/// when it should end. Returns the process exit code.
+pub(crate) async fn run_core(
+    identifier: &str,
+    stop: impl Future<Output = ()>,
+    lifecycle: Lifecycle,
+) -> i32 {
+    let mode = if lifecycle.service {
+        "service"
+    } else {
+        "console"
+    };
     let paths = match ServicePaths::for_identifier(identifier) {
         Ok(paths) => paths,
         Err(message) => {
@@ -127,6 +190,7 @@ async fn console_main(identifier: &str) -> i32 {
     let Owned {
         lock,
         configuration,
+        configured,
     } = match owned {
         Ok(owned) => owned,
         Err(error) => {
@@ -139,8 +203,10 @@ async fn console_main(identifier: &str) -> i32 {
             };
         }
     };
-    tracing::info!("machine-wide synchronization starting in console mode");
-    if !config::fixed_output_present(&configuration) {
+    tracing::info!(mode, "machine-wide synchronization starting");
+    if !configured {
+        tracing::warn!("no machine-wide configuration yet; waiting for one from a tray");
+    } else if !config::fixed_output_present(&configuration) {
         tracing::warn!("fixed output is not connected; synchronization retries until it is");
     }
     // This function keeps the real log guard, so it is flushed even if a
@@ -164,14 +230,39 @@ async fn console_main(identifier: &str) -> i32 {
         tauri::async_runtime::spawn(listener.serve(host.clone(), ipc::win32::console_session));
     host.app_state().start_runtime(host.clone());
     night_schedule::start(host.clone());
-    eprintln!(
-        "Synchronizing. Logs: {}. Press Ctrl+C to stop.",
-        paths.logs().display()
-    );
-    signals.first().await;
+    let resumed = lifecycle
+        .resume
+        .map(|resume| tauri::async_runtime::spawn(reconcile_on_resume(host.clone(), resume)));
+    (lifecycle.running)();
+    if !lifecycle.service {
+        eprintln!(
+            "Synchronizing. Logs: {}. Press Ctrl+C to stop.",
+            paths.logs().display()
+        );
+    }
+    stop.await;
     tracing::info!("stopping machine-wide synchronization");
+    (lifecycle.stopping)();
+    stop_workers(&host, serving, resumed).await;
+    tracing::info!("machine-wide synchronization stopped");
+    drop(host);
+    // Flush the log while this process still owns the configuration.
+    drop(guard);
+    drop(lock);
+    EXIT_OK
+}
+
+/// Stops the pipe first, so trays hear `Stopping`, then synchronization.
+async fn stop_workers(
+    host: &ServiceHost,
+    mut serving: tauri::async_runtime::JoinHandle<()>,
+    resumed: Option<tauri::async_runtime::JoinHandle<()>>,
+) {
     host.begin_shutdown();
-    let mut serving = serving;
+    if let Some(resumed) = resumed {
+        resumed.abort();
+        let _ = resumed.await;
+    }
     if tokio::time::timeout(Duration::from_secs(2), &mut serving)
         .await
         .is_err()
@@ -182,18 +273,26 @@ async fn console_main(identifier: &str) -> i32 {
     if !host.stopped(SHUTDOWN_TIMEOUT).await {
         tracing::warn!("synchronization workers did not stop in time");
     }
-    tracing::info!("machine-wide synchronization stopped");
-    drop(host);
-    // Flush the log while this process still owns the configuration.
-    drop(guard);
-    drop(lock);
-    drop(signals);
-    EXIT_OK
+}
+
+/// After sleep the Night Mode worker reconciles at once instead of waiting
+/// to notice the clock jump, as the desktop app does on resume.
+async fn reconcile_on_resume(host: ServiceHost, resume: Arc<Notify>) {
+    loop {
+        resume.notified().await;
+        tracing::info!("computer resumed");
+        host.app_state()
+            .schedule_reconcile
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 struct Owned {
     lock: OwnerLock,
     configuration: AppConfiguration,
+    /// False when no machine configuration exists yet: the service then
+    /// starts unconfigured and a tray at the console configures it.
+    configured: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -213,10 +312,25 @@ fn take_ownership(paths: &ServicePaths) -> Result<Owned, StartError> {
         LockError::Busy => StartError::Busy,
         LockError::Io(error) => StartError::Lock(error),
     })?;
-    let configuration = config::load(&paths.config())?;
+    let (configuration, configured) = match config::read(&paths.config()) {
+        Ok(configuration) if config::check(&configuration).is_ok() => (configuration, true),
+        // Saved while unconfigured (a reset, a schedule change) or by hand:
+        // keep the rest of it, but never synchronize without a speaker and a
+        // fixed output. A tray at the console completes it.
+        Ok(configuration) => (
+            AppConfiguration {
+                selected_sonos_id: None,
+                ..configuration
+            },
+            false,
+        ),
+        Err(ServiceConfigError::Missing(_)) => (AppConfiguration::default(), false),
+        Err(error) => return Err(error.into()),
+    };
     Ok(Owned {
         lock,
         configuration,
+        configured,
     })
 }
 
@@ -317,6 +431,15 @@ mod tests {
         assert_eq!(parse(&args(&["--autostart"])), None);
         assert_eq!(parse(&args(&["--console"])), Some(Ok(Command::Console)));
         assert!(matches!(parse(&args(&["--console", "x"])), Some(Err(_))));
+        for (flag, command) in [
+            ("--service", Command::Service),
+            ("--install-service", Command::InstallService),
+            ("--stop-service", Command::StopService),
+            ("--uninstall-service", Command::UninstallService),
+        ] {
+            assert_eq!(parse(&args(&[flag])), Some(Ok(command)));
+            assert!(matches!(parse(&args(&[flag, "x"])), Some(Err(_))), "{flag}");
+        }
     }
 
     #[test]
@@ -415,11 +538,62 @@ mod tests {
             .save(&service_configuration())
             .unwrap();
         let owned = take_ownership(&paths).unwrap();
+        assert!(owned.configured);
         assert!(matches!(
             OwnerLock::acquire(&paths.lock()),
             Err(LockError::Busy)
         ));
         drop(owned);
+    }
+
+    #[test]
+    fn without_a_configuration_it_starts_unconfigured() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = ServicePaths::new(directory.path().to_path_buf());
+        let owned = take_ownership(&paths).unwrap();
+        assert!(!owned.configured);
+        assert_eq!(owned.configuration.selected_sonos_id, None);
+        // Nothing is written until a tray saves a configuration.
+        assert!(!paths.config().exists());
+    }
+
+    #[test]
+    fn a_configuration_saved_while_unconfigured_still_starts() {
+        // A reset or a schedule change made while unconfigured saves a
+        // configuration without a speaker; the next start must not refuse it,
+        // or no tray could ever reach the service to complete it.
+        let directory = tempfile::tempdir().unwrap();
+        let paths = ServicePaths::new(directory.path().to_path_buf());
+        let mut saved = AppConfiguration {
+            selected_sonos_id: None,
+            disable_loudness_during_night_schedule: true,
+            ..service_configuration()
+        };
+        ConfigStore::new(paths.config()).save(&saved).unwrap();
+        let owned = take_ownership(&paths).unwrap();
+        assert!(!owned.configured);
+        assert!(owned.configuration.disable_loudness_during_night_schedule);
+        drop(owned);
+
+        // A speaker but the default output: kept, but never synchronized.
+        saved.selected_sonos_id = Some("uuid:RINCON_TEST01400".into());
+        saved.follow_default_audio_device = true;
+        ConfigStore::new(paths.config()).save(&saved).unwrap();
+        let owned = take_ownership(&paths).unwrap();
+        assert!(!owned.configured);
+        assert_eq!(owned.configuration.selected_sonos_id, None);
+    }
+
+    #[test]
+    fn an_invalid_configuration_still_stops_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = ServicePaths::new(directory.path().to_path_buf());
+        std::fs::create_dir_all(directory.path()).unwrap();
+        std::fs::write(paths.config(), b"{ not json").unwrap();
+        assert!(matches!(
+            take_ownership(&paths),
+            Err(StartError::Configuration(_))
+        ));
     }
 
     #[test]

@@ -53,11 +53,27 @@ Toolchain requirements are those of upstream (`CLAUDE.md`, `docs/development.md`
 ## Machine-wide synchronization
 
 The `machine-service` feature (Windows only) moves synchronization out of the per-account tray into
-one machine-wide process. The console core exists today; the Windows service, the tray client and the
-per-machine installer come next. See [windows-machine-service.md](windows-machine-service.md).
+one Windows service, installed per machine by `./scripts/fork/build-windows-service.ps1`. Each
+account's tray is a client of the service. See [windows-machine-service.md](windows-machine-service.md),
+and ADRs 0902 to 0904 in [`docs/decisions`](../decisions/README.md).
+
+Merging upstream: see [merging-upstream.md](merging-upstream.md).
 
 ## GitHub Actions
 
-Upstream workflows (release candidates, store and website publication) do not apply to the fork.
-Disable Actions for the fork repository in GitHub settings rather than deleting the workflow files, so
-upstream merges stay conflict-free.
+Upstream workflows (release candidates, store and website publication) do not apply to the fork, and
+upstream CI runs only on pull requests to upstream. The fork's own checks are in
+`.github/workflows/fork-windows-service.yml`: on every push to a fork branch it lints and tests the
+workspace and the `machine-service` and `ui-demo` features on Windows, builds the per-machine
+installer, and checks the frontend. It only reads the repository and publishes nothing.
+
+Keep Actions enabled for the fork and disable the upstream workflows one by one, rather than deleting
+their files, so upstream merges stay conflict-free:
+
+```sh
+gh workflow list --all
+gh workflow disable <workflow file>   # for each upstream workflow
+```
+
+GitHub keeps that setting, so a merge does not turn them back on; a merge that adds a new upstream
+workflow needs the same step.

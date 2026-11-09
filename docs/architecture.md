@@ -104,8 +104,16 @@ against the active console session every 2 seconds, and acts only on edges. When
 the console belongs to another session, it stops the current generation without
 quitting, resets the snapshot generation, publishes `SessionPaused`, and blocks
 `start_runtime` and the Night Mode ticks. When this session owns the console
-again, it starts a new generation. This is a stopgap until a machine-wide service
-exists. See [ADR 0901](decisions/0901-session-gated-runtime.md).
+again, it starts a new generation. With machine-wide synchronization the service
+runs the only generation and the gate is not installed; the gate remains the
+fallback when the machine is not set up for it. See
+[ADR 0901](decisions/0901-session-gated-runtime.md) and
+[ADR 0902](decisions/0902-windows-machine-service.md).
+
+In this fork, the supervisor also releases each session's speaker subscription
+after the session ends, and decides each reconnect wait from the generation's
+age and the last session's length (`src-tauri/src/runtime/lifecycle.rs`). See
+[ADR 0904](decisions/0904-reconnect-and-subscription-release.md).
 
 ## State and direction behavior
 

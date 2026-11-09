@@ -40,8 +40,11 @@ This page covers:
    4 s for both workers to return, flushes the log and exits with code 0. Without a console, for
    example as a scheduled task, it runs until it is stopped from outside.
 
-The GENA subscription is not yet released on stop; it lapses on the speaker after 300 s. That is a
-known upstream issue, scheduled as a separate fix.
+Within those 4 s, the runtime releases the speaker subscription with UNSUBSCRIBE (at most 1 s). The
+Night Mode worker is aborted even in the middle of a speaker call. After a failure, the runtime
+retries every 2 s for its first minute, so a computer start synchronizes soon after the network is
+ready. Later failures back off from 1 s to 30 s, and a session that ran for 30 s starts that over.
+See [ADR 0904](../decisions/0904-reconnect-and-subscription-release.md).
 
 `<identifier>` is the bundle identifier the build was made with:
 `io.github.faquino.oasvolumebridge` with the fork overlay, `ms.miguel.sonosvolumebridge.desktop`
@@ -118,7 +121,9 @@ How it is set up:
 - **Stopping:** on STOP or PRESHUTDOWN (15 s) the service reports "stop pending" from the control
   handler itself before anything else. windows-service frees the handler after a stop, so no
   further control may reach it.
-- **Resume:** after sleep, the Night Mode worker reconciles at once.
+- **Resume:** after sleep, the Night Mode worker reconciles at once. A PC in modern standby, like
+  the target PC, sends services no resume event, so this does not run there. The worker still
+  applies schedule transitions on its next pass.
 
 ## Per-machine installer
 

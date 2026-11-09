@@ -105,6 +105,11 @@ callbacks are healthy again.
 Renewal is scheduled at 80 percent of the subscription timeout. Backoff is used
 for reconnection when session startup fails.
 
+In this fork, a session's subscription is released with `UNSUBSCRIBE` whenever
+the session ends. Retries come every 2 seconds for the first minute of a
+generation, and a session that ran for 30 seconds starts the backoff over. See
+[ADR 0904](decisions/0904-reconnect-and-subscription-release.md).
+
 ## Write suppression
 
 Both Sonos and local adapters mark callback origin:

@@ -298,7 +298,7 @@ mod tests {
             host.app_state().snapshot.lock().unwrap().runtime_generation,
             0
         );
-        assert!(host.events("runtime-status-changed").is_empty());
+        assert_eq!(host.events("runtime-status-changed").len(), 0);
     }
 
     #[tokio::test]

@@ -160,7 +160,14 @@ The NSIS hooks (`service-hooks.nsh`) only do what has to happen around the file 
 
 Not handled by the installer:
 - **Per-user installs.** A per-machine install cannot see an earlier per-user install. Uninstall
-  that in every account first, keeping its data.
+  that in every account first, keeping its data. That uninstall leaves behind the firewall rules
+  Windows added when the account allowed the app through, which admit any address to that path.
+  Remove them from an elevated prompt:
+  ```powershell
+  Get-NetFirewallApplicationFilter |
+      Where-Object Program -like '*\AppData\Local\OAS Volume Bridge\oas-volume-bridge.exe' |
+      Get-NetFirewallRule | Remove-NetFirewallRule
+  ```
 - **Start at sign-in.** Each account's tray turns it on from Settings, as before. The tray retargets
   an old start-at-sign-in entry at the new location the first time it runs.
 - **Trays in other sessions.** The installer closes them, and they come back at the next sign-in or

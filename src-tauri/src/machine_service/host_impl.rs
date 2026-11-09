@@ -169,14 +169,15 @@ impl ServiceHost {
     }
 
     /// Logs stable status transitions only. The snapshot also carries the
-    /// configuration (device and speaker identifiers), which stays out of logs,
-    /// and the brief wait for speaker confirmation after every key press is
-    /// too frequent to be useful there.
+    /// configuration (device and speaker identifiers), which stays out of logs.
+    /// The brief wait for speaker confirmation after every key press, and the
+    /// attempt that starts after every failure, are too frequent to be useful
+    /// there; an outage then logs its status once, not once per attempt.
     fn record_status(&self, payload: &Value) {
         let Some(status) = payload.get("status").and_then(Value::as_str) else {
             return;
         };
-        if status == "waitingForSonosConfirmation" {
+        if matches!(status, "waitingForSonosConfirmation" | "connecting") {
             tracing::debug!(status, "synchronization status changed");
             return;
         }
@@ -301,12 +302,16 @@ pub(super) mod tests {
     fn only_stable_status_transitions_are_recorded() {
         let host = host(AppConfiguration::default());
         let connecting = serde_json::json!({ "status": "connecting", "configuration": {} });
-        host.record_status(&connecting);
-        host.record_status(&connecting);
-        assert_eq!(
-            host.0.last_status.lock().unwrap().as_deref(),
-            Some("connecting")
-        );
+        host.record_status(&serde_json::json!({ "status": "sonosUnavailable" }));
+        // Each retry of an outage does not log the outage again.
+        for _ in 0..3 {
+            host.record_status(&connecting);
+            assert_eq!(
+                host.0.last_status.lock().unwrap().as_deref(),
+                Some("sonosUnavailable")
+            );
+            host.record_status(&serde_json::json!({ "status": "sonosUnavailable" }));
+        }
         host.record_status(&serde_json::json!({ "status": "synchronized" }));
         host.record_status(&serde_json::json!({ "status": "waitingForSonosConfirmation" }));
         assert_eq!(

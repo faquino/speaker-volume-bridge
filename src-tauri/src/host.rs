@@ -37,6 +37,32 @@ pub trait SyncHost: Clone + Send + Sync + 'static {
 /// Fork: shown when a tray client cannot reach machine-wide synchronization.
 pub const SERVICE_UNAVAILABLE: &str = "Synchronization service unavailable";
 
+/// Fork: ends `worker` once the host stops for good, even in the middle of a
+/// speaker call, so a service stop does not wait for a slow speaker. The
+/// worker checks the stop flag only between passes.
+pub fn abort_on_stop<H: SyncHost>(app: H, mut worker: tauri::async_runtime::JoinHandle<()>) {
+    tauri::async_runtime::spawn(async move {
+        let stopped = async {
+            let state = app.app_state();
+            loop {
+                // Created before the check, so a stop in between still wakes it.
+                let stopping = state.stopping.notified();
+                if state
+                    .schedule_stopped
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    return;
+                }
+                stopping.await;
+            }
+        };
+        tokio::select! {
+            _ = &mut worker => {}
+            () = stopped => worker.abort(),
+        }
+    });
+}
+
 /// Starts synchronization in this process, unless machine-wide
 /// synchronization owns the speaker; the tray is then its client instead.
 pub fn start_sync_workers(app: &AppHandle) {
@@ -296,5 +322,47 @@ mod tests {
             message
         );
         host.app_state().stop_runtime();
+    }
+
+    #[cfg(not(feature = "ui-demo"))]
+    #[tokio::test]
+    async fn a_stop_ends_the_night_mode_worker_in_the_middle_of_a_speaker_call() {
+        if jiff::tz::TimeZone::try_system().is_err() {
+            return; // The worker pauses before it reaches the speaker.
+        }
+        // A speaker that accepts the connection and never answers.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = silent.local_addr().unwrap();
+        let accepted = Arc::new(tokio::sync::Notify::new());
+        let reached = Arc::clone(&accepted);
+        let held = tokio::spawn(async move {
+            let mut connections = Vec::new();
+            while let Ok((connection, _)) = silent.accept().await {
+                connections.push(connection);
+                reached.notify_one();
+            }
+        });
+        let mut configuration = AppConfiguration {
+            selected_sonos_id: Some("uuid:RINCON_TEST01400".into()),
+            last_known_sonos_address: Some(format!("http://{address}/xml/device_description.xml")),
+            ..AppConfiguration::default()
+        };
+        configuration.night_mode_schedule.enabled = true;
+        let host = HeadlessHost::new(configuration);
+        crate::night_schedule::start(host.clone());
+        tokio::time::timeout(Duration::from_secs(5), accepted.notified())
+            .await
+            .expect("the worker never asked the speaker");
+
+        host.app_state().stop_runtime();
+        // The request would otherwise wait out its 3 s timeout, then discovery.
+        let released = tokio::time::timeout(Duration::from_secs(1), async {
+            while Arc::strong_count(&host.0) > 1 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        held.abort();
+        assert!(released.is_ok(), "the worker still holds the host");
     }
 }

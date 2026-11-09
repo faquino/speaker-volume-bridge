@@ -47,6 +47,8 @@ pub struct AppState {
     pub schedule_refresh: std::sync::atomic::AtomicBool,
     pub schedule_reconcile: std::sync::atomic::AtomicBool,
     pub schedule_stopped: std::sync::atomic::AtomicBool,
+    /// Fork: wakes the workers' stop watch when `stop_runtime` runs.
+    pub stopping: tokio::sync::Notify,
     pub configuration: Mutex<AppConfiguration>,
     pub snapshot: Arc<Mutex<UiSnapshot>>,
     runtime: RuntimeManager,
@@ -71,6 +73,7 @@ impl AppState {
             schedule_refresh: std::sync::atomic::AtomicBool::new(false),
             schedule_reconcile: std::sync::atomic::AtomicBool::new(true),
             schedule_stopped: std::sync::atomic::AtomicBool::new(false),
+            stopping: tokio::sync::Notify::new(),
             configuration: Mutex::new(configuration.clone()),
             snapshot: Arc::new(Mutex::new(UiSnapshot {
                 runtime_generation: 0,
@@ -115,6 +118,7 @@ impl AppState {
     pub fn stop_runtime(&self) {
         self.schedule_stopped
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stopping.notify_waiters();
         self.runtime.stop();
     }
 }

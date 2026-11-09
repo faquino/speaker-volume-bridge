@@ -1,6 +1,6 @@
 # Builds the per-machine OAS Volume Bridge installer with machine-wide synchronization: the fork
 # identity overlay plus the machine-service overlay (feature, perMachine NSIS, service hooks).
-# Extra arguments are passed to `tauri build`, for example `-- --debug`.
+# Extra arguments are passed to `tauri build`, for example `--debug`.
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $manifest = Join-Path $root 'src-tauri\Cargo.toml'

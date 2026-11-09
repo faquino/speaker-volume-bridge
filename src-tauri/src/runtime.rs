@@ -478,10 +478,14 @@ async fn run_session<H: SyncHost>(
     tracing::info!("started local Sonos event listener");
     let gena =
         GenaClient::new(SONOS_TIMEOUT, 64 * 1024).map_err(|_| RuntimeError::SonosUnavailable)?;
-    let mut subscription = gena
-        .subscribe(&device, listener.callback_url(), REQUESTED_SUBSCRIPTION)
-        .await
-        .ok();
+    let mut subscription = trace
+        .subscribe(
+            &gena,
+            &device,
+            listener.callback_url(),
+            REQUESTED_SUBSCRIPTION,
+        )
+        .await;
     tracing::info!(
         subscribed = subscription.is_some(),
         "requested Sonos event subscription"
@@ -489,7 +493,6 @@ async fn run_session<H: SyncHost>(
     if let Some(value) = subscription.as_ref() {
         listener.set_subscription(value);
     }
-    trace.subscribed(&gena, &device, subscription.as_ref());
     let confirmed = coordinator.confirmed_state();
     let local_state = audio.current_state().await.map_err(RuntimeError::Local)?;
     update_snapshot(
@@ -588,7 +591,7 @@ async fn run_session<H: SyncHost>(
                         renew_at = Instant::now() + Duration::from_secs(5);
                     }
                 } else {
-                    subscription = gena.subscribe(&device, listener.callback_url(), REQUESTED_SUBSCRIPTION).await.ok();
+                    subscription = trace.subscribe(&gena, &device, listener.callback_url(), REQUESTED_SUBSCRIPTION).await;
                     if let Some(next) = subscription.as_ref() { listener.set_subscription(next); renew_at = renewal_at(next); } else { renew_at = Instant::now() + Duration::from_secs(5); }
                 }
             }

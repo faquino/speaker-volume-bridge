@@ -10,8 +10,13 @@ use super::{INITIAL_RECONNECT_DELAY, MAX_RECONNECT_DELAY, RuntimeError};
 use crate::{config::AppConfiguration, host::SyncHost};
 use speaker_volume_bridge_platform_audio::SystemAudioController;
 use speaker_volume_bridge_sonos::{GenaClient, SonosDevice, Subscription};
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::time::Instant;
+use url::Url;
+
+/// A SUBSCRIBE request the trace owns, so that a session cancelled while it
+/// waits for the reply leaves the request here to finish and release.
+type PendingSubscribe = Pin<Box<dyn Future<Output = Option<Subscription>> + Send>>;
 
 /// How long a released subscription's UNSUBSCRIBE may take before it is abandoned.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -27,20 +32,30 @@ const FAST_WINDOW: Duration = Duration::from_secs(60);
 #[derive(Default)]
 pub(super) struct SessionTrace {
     endpoint: Option<(GenaClient, SonosDevice)>,
+    pending: Option<PendingSubscribe>,
     subscription: Option<Subscription>,
     established_at: Option<Instant>,
 }
 
 impl SessionTrace {
-    /// After the first SUBSCRIBE request, whether or not it succeeded.
-    pub(super) fn subscribed(
+    /// Sends SUBSCRIBE. The speaker creates the subscription before it
+    /// replies, so the request is kept here until the reply is read.
+    pub(super) async fn subscribe(
         &mut self,
         gena: &GenaClient,
         device: &SonosDevice,
-        subscription: Option<&Subscription>,
-    ) {
+        callback: &Url,
+        requested: Duration,
+    ) -> Option<Subscription> {
         self.endpoint = Some((gena.clone(), device.clone()));
-        self.subscription = subscription.cloned();
+        let (gena, device, callback) = (gena.clone(), device.clone(), callback.clone());
+        let request = self.pending.insert(Box::pin(async move {
+            gena.subscribe(&device, &callback, requested).await.ok()
+        }));
+        let subscription = request.await;
+        self.pending = None;
+        self.subscription.clone_from(&subscription);
+        subscription
     }
 
     /// At the top of every event loop pass. The first pass marks the session
@@ -57,23 +72,29 @@ impl SessionTrace {
         self.established_at.map(|at| at.elapsed())
     }
 
-    /// Sends UNSUBSCRIBE for a subscription the session still held. Only the
-    /// network is touched, for at most `RELEASE_TIMEOUT`; the speaker drops an
-    /// unreleased subscription by itself when it expires.
+    /// Sends UNSUBSCRIBE for a subscription the session still held, first
+    /// reading the reply to a SUBSCRIBE the session was waiting for. Only the
+    /// network is touched, for at most `RELEASE_TIMEOUT` in all; the speaker
+    /// drops an unreleased subscription by itself when it expires.
     pub(super) async fn release(&mut self) {
-        let (Some((gena, device)), Some(subscription)) =
-            (self.endpoint.take(), self.subscription.take())
-        else {
+        let Some((gena, device)) = self.endpoint.take() else {
             return;
         };
-        let released =
-            tokio::time::timeout(RELEASE_TIMEOUT, gena.unsubscribe(&device, &subscription))
-                .await
-                .is_ok_and(|result| result.is_ok());
-        if released {
-            tracing::info!("released the speaker event subscription");
-        } else {
-            tracing::debug!("could not release the speaker event subscription");
+        let pending = self.pending.take();
+        let held = self.subscription.take();
+        let release = async {
+            let subscription = match pending {
+                Some(request) => request.await,
+                None => held,
+            }?;
+            Some(gena.unsubscribe(&device, &subscription).await.is_ok())
+        };
+        match tokio::time::timeout(RELEASE_TIMEOUT, release).await {
+            Ok(None) => {}
+            Ok(Some(true)) => tracing::info!("released the speaker event subscription"),
+            Ok(Some(false)) | Err(_) => {
+                tracing::debug!("could not release the speaker event subscription");
+            }
         }
     }
 }

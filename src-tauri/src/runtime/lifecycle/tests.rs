@@ -43,6 +43,7 @@ type Output = Result<Arc<dyn SystemAudioController>, PlatformAudioError>;
 struct RecordingSpeaker {
     location: String,
     log: Arc<Mutex<Vec<String>>>,
+    held_replies: Option<Arc<Semaphore>>,
     task: JoinHandle<()>,
 }
 
@@ -54,24 +55,43 @@ impl Drop for RecordingSpeaker {
 
 impl RecordingSpeaker {
     async fn start(volume: u8) -> Self {
+        Self::start_with(volume, None).await
+    }
+
+    /// Records each new SUBSCRIBE, creating the subscription, but holds its
+    /// reply until `send_subscribe_reply`.
+    async fn holding_subscribe_replies(volume: u8) -> Self {
+        Self::start_with(volume, Some(Arc::new(Semaphore::new(0)))).await
+    }
+
+    async fn start_with(volume: u8, held_replies: Option<Arc<Semaphore>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let location = format!("http://{}/device.xml", listener.local_addr().unwrap());
         let log = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&log);
+        let held = held_replies.clone();
         let task = tokio::spawn(async move {
             let subscriptions = Arc::new(AtomicUsize::new(0));
             while let Ok((stream, _)) = listener.accept().await {
                 let log = Arc::clone(&recorded);
                 let subscriptions = Arc::clone(&subscriptions);
+                let held = held.clone();
                 tokio::spawn(async move {
-                    let _ = answer(stream, volume, &log, &subscriptions).await;
+                    let _ = answer(stream, volume, &log, &subscriptions, held.as_deref()).await;
                 });
             }
         });
         Self {
             location,
             log,
+            held_replies,
             task,
+        }
+    }
+
+    fn send_subscribe_reply(&self) {
+        if let Some(held) = &self.held_replies {
+            held.add_permits(1);
         }
     }
 
@@ -136,6 +156,7 @@ async fn answer(
     volume: u8,
     log: &Mutex<Vec<String>>,
     subscriptions: &AtomicUsize,
+    held_replies: Option<&Semaphore>,
 ) -> std::io::Result<()> {
     let mut bytes = Vec::new();
     let request = loop {
@@ -192,7 +213,11 @@ async fn answer(
         ),
         other => (other.to_owned(), String::new()),
     };
+    let new_subscription = entry.starts_with("SUBSCRIBE ");
     log.lock().unwrap().push(entry);
+    if new_subscription && let Some(held) = held_replies {
+        held.acquire().await.unwrap().forget();
+    }
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -546,6 +571,31 @@ async fn a_stopped_session_releases_its_subscription() {
 
     next_status(&mut statuses, |status| status == "synchronized").await;
     stop.send(true).unwrap();
+    tokio::time::timeout(WAIT, supervisor)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        speaker.log().contains(&"UNSUBSCRIBE uuid:sub-1".to_owned()),
+        "{:?}",
+        speaker.log()
+    );
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn a_stop_while_a_subscribe_waits_for_its_reply_still_releases_it() {
+    let speaker = RecordingSpeaker::holding_subscribe_replies(25).await;
+    let configuration = speaker.configuration();
+    let (host, _statuses) = TestHost::new(configuration.clone());
+    host.queue_audio(&ScriptedAudio::new(25));
+    let (stop, supervisor) = host.supervise(configuration);
+
+    // The speaker has created the subscription; its reply is still on the way.
+    speaker.wait_for("SUBSCRIBE uuid:sub-1").await;
+    stop.send(true).unwrap();
+    speaker.send_subscribe_reply();
     tokio::time::timeout(WAIT, supervisor)
         .await
         .unwrap()

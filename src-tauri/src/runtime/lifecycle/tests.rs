@@ -1,0 +1,611 @@
+//! The production supervisor, driven against a loopback speaker that records
+//! every request and a scripted local output.
+//!
+//! In `ui-demo` builds every session resolves the process-wide demo speaker
+//! instead, so only the test that needs no speaker runs there.
+#![cfg_attr(feature = "ui-demo", allow(dead_code))]
+use super::super::run_supervisor;
+use crate::{
+    config::{AppConfiguration, ConfigStore},
+    host::SyncHost,
+    state::AppState,
+};
+use async_trait::async_trait;
+use serde::Serialize;
+use speaker_volume_bridge_domain::{
+    LocalAudioState, LocalOrigin, MuteState, NormalizedVolume, SonosVolume, VolumeMapping,
+};
+use speaker_volume_bridge_platform_audio::{
+    PlatformAudioError, SystemAudioController, SystemAudioEvent,
+};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::{Notify, Semaphore, broadcast, mpsc, watch},
+    task::JoinHandle,
+    time::Instant,
+};
+
+const SPEAKER_ID: &str = "uuid:RINCON_LIFECYCLE01400";
+const WAIT: Duration = Duration::from_secs(10);
+
+type Output = Result<Arc<dyn SystemAudioController>, PlatformAudioError>;
+
+/// A speaker that answers just what a session needs, and records the requests.
+struct RecordingSpeaker {
+    location: String,
+    log: Arc<Mutex<Vec<String>>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for RecordingSpeaker {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl RecordingSpeaker {
+    async fn start(volume: u8) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let location = format!("http://{}/device.xml", listener.local_addr().unwrap());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&log);
+        let task = tokio::spawn(async move {
+            let subscriptions = Arc::new(AtomicUsize::new(0));
+            while let Ok((stream, _)) = listener.accept().await {
+                let log = Arc::clone(&recorded);
+                let subscriptions = Arc::clone(&subscriptions);
+                tokio::spawn(async move {
+                    let _ = answer(stream, volume, &log, &subscriptions).await;
+                });
+            }
+        });
+        Self {
+            location,
+            log,
+            task,
+        }
+    }
+
+    fn configuration(&self) -> AppConfiguration {
+        AppConfiguration {
+            selected_sonos_id: Some(SPEAKER_ID.into()),
+            last_known_sonos_address: Some(self.location.clone()),
+            follow_default_audio_device: false,
+            fixed_audio_device_id: Some("scripted".into()),
+            two_way_synchronization: true,
+            // No periodic reads: the only timers a session has are its own deadlines.
+            fallback_polling: false,
+            maximum_sonos_volume: SonosVolume::MAX,
+            mapping: VolumeMapping::Linear,
+            ..AppConfiguration::default()
+        }
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn position(&self, entry: &str) -> usize {
+        let log = self.log();
+        log.iter()
+            .position(|recorded| recorded == entry)
+            .unwrap_or_else(|| panic!("{entry} is not in {log:?}"))
+    }
+
+    /// The index of the first description request after `index`.
+    fn next_get(&self, index: usize) -> usize {
+        let log = self.log();
+        log.iter()
+            .skip(index)
+            .position(|recorded| recorded == "GET")
+            .map_or_else(
+                || panic!("no GET after {index} in {log:?}"),
+                |at| at + index,
+            )
+    }
+
+    async fn wait_for(&self, entry: &str) {
+        for _ in 0..100 {
+            if self.log().iter().any(|recorded| recorded == entry) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{entry} never reached the speaker: {:?}", self.log());
+    }
+}
+
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+    })
+}
+
+async fn answer(
+    mut stream: TcpStream,
+    volume: u8,
+    log: &Mutex<Vec<String>>,
+    subscriptions: &AtomicUsize,
+) -> std::io::Result<()> {
+    let mut bytes = Vec::new();
+    let request = loop {
+        let mut chunk = [0; 4096];
+        let size = stream.read(&mut chunk).await?;
+        if size == 0 {
+            return Ok(());
+        }
+        bytes.extend_from_slice(&chunk[..size]);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let length = header(head, "Content-Length").map_or(0, |v| v.parse().unwrap_or(0));
+            if body.len() >= length {
+                break text;
+            }
+        }
+    };
+    let head = request.split("\r\n\r\n").next().unwrap_or_default();
+    let method = head.split_whitespace().next().unwrap_or_default();
+    let mut headers = String::new();
+    let (entry, body) = match method {
+        "GET" => ("GET".to_owned(), description()),
+        "POST" => {
+            let action = header(head, "SOAPACTION")
+                .and_then(|value| value.split_once('#'))
+                .map_or("", |(_, action)| action.trim_end_matches('"'));
+            let body = match action {
+                "GetVolume" => {
+                    format!("<Response><CurrentVolume>{volume}</CurrentVolume></Response>")
+                }
+                "GetMute" => "<Response><CurrentMute>0</CurrentMute></Response>".to_owned(),
+                _ => "<Response/>".to_owned(),
+            };
+            (format!("POST {action}"), body)
+        }
+        "SUBSCRIBE" => {
+            let entry = if header(head, "CALLBACK").is_some() {
+                let sid = format!(
+                    "uuid:sub-{}",
+                    subscriptions.fetch_add(1, Ordering::SeqCst) + 1
+                );
+                headers = format!("SID: {sid}\r\nTIMEOUT: Second-300\r\n");
+                format!("SUBSCRIBE {sid}")
+            } else {
+                let sid = header(head, "SID").unwrap_or_default();
+                headers = format!("SID: {sid}\r\nTIMEOUT: Second-300\r\n");
+                format!("RENEW {sid}")
+            };
+            (entry, String::new())
+        }
+        "UNSUBSCRIBE" => (
+            format!("UNSUBSCRIBE {}", header(head, "SID").unwrap_or_default()),
+            String::new(),
+        ),
+        other => (other.to_owned(), String::new()),
+    };
+    log.lock().unwrap().push(entry);
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(response.as_bytes()).await?;
+    stream.shutdown().await
+}
+
+fn description() -> String {
+    format!(
+        r"<root><device><friendlyName>Lifecycle test</friendlyName>
+<UDN>{SPEAKER_ID}</UDN><modelName>Sonos Ray</modelName><modelNumber>S36</modelNumber><serviceList>
+<service><serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType><controlURL>/control</controlURL><eventSubURL>/events</eventSubURL></service>
+<service><serviceType>urn:schemas-upnp-org:service:DeviceProperties:1</serviceType><controlURL>/properties</controlURL></service>
+</serviceList></device></root>"
+    )
+}
+
+/// A local output whose state only the session changes.
+struct ScriptedAudio {
+    state: Mutex<LocalAudioState>,
+    writes: AtomicUsize,
+    events: broadcast::Sender<SystemAudioEvent>,
+    closed: bool,
+    gate: Option<(Notify, Semaphore)>,
+}
+
+impl ScriptedAudio {
+    fn with(volume: u8, closed: bool, gated: bool) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(LocalAudioState {
+                volume: NormalizedVolume::new(volume).unwrap(),
+                muted: MuteState(false),
+            }),
+            writes: AtomicUsize::new(0),
+            events: broadcast::channel(8).0,
+            closed,
+            gate: gated.then(|| (Notify::new(), Semaphore::new(0))),
+        })
+    }
+
+    fn new(volume: u8) -> Arc<Self> {
+        Self::with(volume, false, false)
+    }
+
+    /// Its event stream is already closed, so its session ends at once.
+    fn closed(volume: u8) -> Arc<Self> {
+        Self::with(volume, true, false)
+    }
+
+    /// The first read waits until `open` is called.
+    fn gated(volume: u8) -> Arc<Self> {
+        Self::with(volume, false, true)
+    }
+
+    fn unplug(&self) {
+        let _ = self
+            .events
+            .send(SystemAudioEvent::DeviceUnavailable { device_id: None });
+    }
+
+    async fn entered(&self) {
+        if let Some((entered, _)) = &self.gate {
+            tokio::time::timeout(WAIT, entered.notified())
+                .await
+                .expect("the session never read the output");
+        }
+    }
+
+    fn open(&self) {
+        if let Some((_, gate)) = &self.gate {
+            gate.add_permits(1);
+        }
+    }
+
+    fn writes(&self) -> usize {
+        self.writes.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl SystemAudioController for ScriptedAudio {
+    async fn current_state(&self) -> Result<LocalAudioState, PlatformAudioError> {
+        if let Some((entered, gate)) = &self.gate {
+            entered.notify_one();
+            let _permit = gate.acquire().await;
+        }
+        Ok(*self.state.lock().unwrap())
+    }
+
+    async fn set_volume(
+        &self,
+        volume: NormalizedVolume,
+        _: LocalOrigin,
+    ) -> Result<(), PlatformAudioError> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.state.lock().unwrap().volume = volume;
+        Ok(())
+    }
+
+    async fn set_muted(&self, muted: bool, _: LocalOrigin) -> Result<(), PlatformAudioError> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.state.lock().unwrap().muted = MuteState(muted);
+        Ok(())
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<SystemAudioEvent> {
+        if self.closed {
+            broadcast::channel(1).1
+        } else {
+            self.events.subscribe()
+        }
+    }
+}
+
+/// A host that reports each status with the (possibly paused) clock's time,
+/// and hands each session the next scripted output.
+#[derive(Clone)]
+struct TestHost(Arc<HostInner>);
+
+struct HostInner {
+    state: AppState,
+    statuses: mpsc::UnboundedSender<(String, Instant)>,
+    outputs: Mutex<VecDeque<Output>>,
+}
+
+type Statuses = mpsc::UnboundedReceiver<(String, Instant)>;
+
+impl TestHost {
+    fn new(configuration: AppConfiguration) -> (Self, Statuses) {
+        let (_, guard) = tracing_appender::non_blocking(std::io::sink());
+        let (statuses, received) = mpsc::unbounded_channel();
+        let host = Self(Arc::new(HostInner {
+            state: AppState::new(
+                ConfigStore::new(std::env::temp_dir().join("unused-lifecycle-test-config.json")),
+                configuration,
+                guard,
+            ),
+            statuses,
+            outputs: Mutex::default(),
+        }));
+        (host, received)
+    }
+
+    fn queue(&self, output: Output) {
+        self.0.outputs.lock().unwrap().push_back(output);
+    }
+
+    fn queue_audio(&self, audio: &Arc<ScriptedAudio>) {
+        let audio: Arc<dyn SystemAudioController> = audio.clone();
+        self.queue(Ok(audio));
+    }
+
+    /// Runs one generation directly on the test runtime.
+    fn supervise(&self, configuration: AppConfiguration) -> (watch::Sender<bool>, JoinHandle<()>) {
+        let (stop, shutdown) = watch::channel(false);
+        let snapshot = Arc::clone(&self.app_state().snapshot);
+        let generation = snapshot.lock().unwrap().runtime_generation;
+        let task = tokio::spawn(run_supervisor(
+            configuration,
+            snapshot,
+            self.clone(),
+            generation,
+            shutdown,
+        ));
+        (stop, task)
+    }
+}
+
+#[async_trait]
+impl SyncHost for TestHost {
+    fn emit<S: Serialize + Clone>(&self, event: &str, payload: S) -> tauri::Result<()> {
+        if event == "runtime-status-changed"
+            && let Some(status) = serde_json::to_value(payload)?["status"].as_str()
+        {
+            let _ = self.0.statuses.send((status.to_owned(), Instant::now()));
+        }
+        Ok(())
+    }
+
+    fn app_state(&self) -> &AppState {
+        &self.0.state
+    }
+
+    fn refresh_tray(&self) {}
+
+    fn refresh_speaker_controls(&self) {}
+
+    fn session_paused(&self) -> bool {
+        false
+    }
+
+    async fn notifications_permitted(&self, _: bool) -> bool {
+        false
+    }
+
+    async fn notify(&self, _: &str, _: &str) {}
+
+    fn local_audio_override(&self, _: &AppConfiguration) -> Option<Output> {
+        Some(
+            self.0
+                .outputs
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Err(PlatformAudioError::DeviceUnavailable)),
+        )
+    }
+}
+
+fn is_failure(status: &str) -> bool {
+    !matches!(
+        status,
+        "connecting" | "synchronized" | "subscriptionDegraded" | "waitingForSonosConfirmation"
+    )
+}
+
+/// The next status matching `wanted`, in real time.
+async fn next_status(statuses: &mut Statuses, wanted: impl Fn(&str) -> bool) -> Instant {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let (status, at) = statuses.recv().await.expect("the supervisor ended");
+            if wanted(&status) {
+                return at;
+            }
+        }
+    })
+    .await
+    .expect("status not reached")
+}
+
+/// Waits for the next failure, then lets the clock jump through the
+/// supervisor's wait, and returns that wait. Network requests run in real
+/// time: a paused clock would fire their timeouts.
+async fn timed_retry(statuses: &mut Statuses) -> Duration {
+    let failed = next_status(statuses, is_failure).await;
+    tokio::time::pause();
+    let retried = loop {
+        // While paused, the supervisor's wait is the only pending timer.
+        let (status, at) = statuses.recv().await.expect("the supervisor ended");
+        if status == "connecting" {
+            break at;
+        }
+    };
+    tokio::time::resume();
+    retried - failed
+}
+
+fn assert_waits(waits: &[Duration], expected: &[u32]) {
+    let seconds: Vec<f64> = waits.iter().map(Duration::as_secs_f64).collect();
+    assert_eq!(seconds.len(), expected.len(), "{seconds:?}");
+    for (wait, expected) in seconds.iter().zip(expected) {
+        assert!(
+            (wait - f64::from(*expected)).abs() < 0.1,
+            "waits {seconds:?}, expected {expected:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_attempts_retry_every_two_seconds_for_the_first_minute() {
+    // A blank speaker id fails at once without any I/O, in every build.
+    let configuration = AppConfiguration {
+        selected_sonos_id: Some(" ".into()),
+        ..AppConfiguration::default()
+    };
+    let (host, mut statuses) = TestHost::new(configuration.clone());
+    let (stop, supervisor) = host.supervise(configuration);
+    let mut attempts = Vec::new();
+    while attempts.len() < 38 {
+        let (status, at) = statuses.recv().await.unwrap();
+        if status == "connecting" {
+            attempts.push(at);
+        }
+    }
+    stop.send(true).unwrap();
+    supervisor.await.unwrap();
+
+    let gaps: Vec<u64> = attempts
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).as_secs())
+        .collect();
+    // At a computer start the network comes up within the first minute.
+    assert_eq!(gaps[..30], [2; 30]);
+    // Afterwards the usual bounded doubling takes over.
+    assert_eq!(gaps[30..], [1, 2, 4, 8, 16, 30, 30]);
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn a_stable_session_resets_the_delay_and_every_session_releases_its_subscription() {
+    let speaker = RecordingSpeaker::start(25).await;
+    let configuration = speaker.configuration();
+    let (host, mut statuses) = TestHost::new(configuration.clone());
+    for _ in 0..6 {
+        host.queue(Err(PlatformAudioError::DeviceUnavailable));
+    }
+    let stable = ScriptedAudio::new(25);
+    host.queue_audio(&stable);
+    host.queue_audio(&ScriptedAudio::closed(25));
+    let (stop, supervisor) = host.supervise(configuration);
+
+    // Step out of the first minute's fast retries; five failures then raise
+    // the delay to its 30 s ceiling, as an earlier sleep did in the field.
+    next_status(&mut statuses, is_failure).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    let mut waits = Vec::new();
+    for _ in 0..5 {
+        waits.push(timed_retry(&mut statuses).await);
+    }
+
+    // A session that runs for a while, then loses its output (a USB unplug).
+    next_status(&mut statuses, |status| status == "synchronized").await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    stable.unplug();
+    waits.push(timed_retry(&mut statuses).await);
+    // A session that ends right after connecting keeps doubling.
+    waits.push(timed_retry(&mut statuses).await);
+
+    next_status(&mut statuses, is_failure).await;
+    stop.send(true).unwrap();
+    tokio::time::timeout(WAIT, supervisor)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_waits(&waits, &[1, 2, 4, 8, 16, 1, 2]);
+    // Each subscription is released before the next attempt starts.
+    for sid in ["uuid:sub-1", "uuid:sub-2"] {
+        let subscribed = speaker.position(&format!("SUBSCRIBE {sid}"));
+        assert!(
+            speaker.position(&format!("UNSUBSCRIBE {sid}")) < speaker.next_get(subscribed),
+            "{:?}",
+            speaker.log()
+        );
+    }
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn a_stopped_session_releases_its_subscription() {
+    let speaker = RecordingSpeaker::start(25).await;
+    let configuration = speaker.configuration();
+    let (host, mut statuses) = TestHost::new(configuration.clone());
+    host.queue_audio(&ScriptedAudio::new(25));
+    let (stop, supervisor) = host.supervise(configuration);
+
+    next_status(&mut statuses, |status| status == "synchronized").await;
+    stop.send(true).unwrap();
+    tokio::time::timeout(WAIT, supervisor)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        speaker.log().contains(&"UNSUBSCRIBE uuid:sub-1".to_owned()),
+        "{:?}",
+        speaker.log()
+    );
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn a_generation_stopped_during_setup_never_touches_local_audio() {
+    // In two-way mode the speaker's 40 would be applied to the local 20.
+    let speaker = RecordingSpeaker::start(40).await;
+    let configuration = speaker.configuration();
+    let (host, _statuses) = TestHost::new(configuration.clone());
+    let output = ScriptedAudio::gated(20);
+    host.queue_audio(&output);
+    let (stop, supervisor) = host.supervise(configuration);
+
+    output.entered().await;
+    stop.send(true).unwrap();
+    tokio::time::timeout(WAIT, supervisor)
+        .await
+        .unwrap()
+        .unwrap();
+    output.open();
+    tokio::task::yield_now().await;
+
+    assert_eq!(output.writes(), 0);
+    assert!(
+        !speaker
+            .log()
+            .iter()
+            .any(|entry| entry.starts_with("SUBSCRIBE")),
+        "{:?}",
+        speaker.log()
+    );
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn a_restart_releases_the_previous_generations_subscription() {
+    let speaker = RecordingSpeaker::start(25).await;
+    let configuration = speaker.configuration();
+    let (host, mut statuses) = TestHost::new(configuration);
+    host.queue_audio(&ScriptedAudio::new(25));
+    host.queue_audio(&ScriptedAudio::new(25));
+
+    // The production entry point, as a settings save restarts it.
+    host.app_state().start_runtime(host.clone());
+    next_status(&mut statuses, |status| status == "synchronized").await;
+    host.app_state().start_runtime(host.clone());
+    next_status(&mut statuses, |status| status == "synchronized").await;
+    speaker.wait_for("UNSUBSCRIBE uuid:sub-1").await;
+    assert!(!speaker.log().contains(&"UNSUBSCRIBE uuid:sub-2".to_owned()));
+
+    host.app_state().stop_runtime();
+    speaker.wait_for("UNSUBSCRIBE uuid:sub-2").await;
+}

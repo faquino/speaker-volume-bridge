@@ -37,6 +37,8 @@ use tracing::warn;
 #[cfg(not(feature = "ui-demo"))]
 use url::Url;
 
+mod lifecycle;
+
 const SONOS_TIMEOUT: Duration = Duration::from_secs(3);
 #[cfg(not(feature = "ui-demo"))]
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -341,18 +343,23 @@ async fn run_supervisor<H: SyncHost>(
         return;
     }
 
-    let mut delay = INITIAL_RECONNECT_DELAY;
+    let mut backoff = lifecycle::Backoff::new();
     loop {
         if *shutdown.borrow() {
             return;
         }
         update_snapshot(&snapshot, &app, generation, UiStatus::Connecting, None);
         let mut cancelled = shutdown.clone();
+        let mut trace = lifecycle::SessionTrace::default();
         let result = tokio::select! {
             biased;
-            _ = cancelled.changed() => return,
-            result = run_session(&configuration, &snapshot, &app, generation, &mut shutdown) => result,
+            _ = cancelled.changed() => None,
+            result = run_session(&configuration, &snapshot, &app, generation, &mut shutdown, &mut trace) => Some(result),
         };
+        // The session and its local output are gone; release its subscription.
+        let uptime = trace.uptime();
+        trace.release().await;
+        let Some(result) = result else { return };
         if *shutdown.borrow() {
             return;
         }
@@ -378,12 +385,11 @@ async fn run_supervisor<H: SyncHost>(
         );
         update_snapshot(&snapshot, &app, generation, status, None);
         tokio::select! {
-            () = sleep(delay) => {},
+            () = sleep(backoff.after(uptime)) => {},
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() { return; }
             }
         }
-        delay = (delay * 2).min(MAX_RECONNECT_DELAY);
     }
 }
 
@@ -394,6 +400,7 @@ async fn run_session<H: SyncHost>(
     app: &H,
     generation: u64,
     shutdown: &mut watch::Receiver<bool>,
+    trace: &mut lifecycle::SessionTrace,
 ) -> Result<(), RuntimeError> {
     let client = SonosClient::builder()
         .timeout(SONOS_TIMEOUT)
@@ -402,7 +409,7 @@ async fn run_session<H: SyncHost>(
     let device = resolve_device(&client, configuration).await?;
     tracing::info!("resolved selected Sonos speaker");
     let speaker_name = display_speaker_name(&device.friendly_name);
-    let audio = create_audio(configuration)?;
+    let audio = lifecycle::attach_audio(app, configuration)?;
     tracing::info!("attached selected local audio output");
     let machine = Synchronizer::new(
         configuration.mapping.clone(),
@@ -482,6 +489,7 @@ async fn run_session<H: SyncHost>(
     if let Some(value) = subscription.as_ref() {
         listener.set_subscription(value);
     }
+    trace.subscribed(&gena, &device, subscription.as_ref());
     let confirmed = coordinator.confirmed_state();
     let local_state = audio.current_state().await.map_err(RuntimeError::Local)?;
     update_snapshot(
@@ -510,6 +518,7 @@ async fn run_session<H: SyncHost>(
     let mut health_at = Instant::now() + Duration::from_secs(5);
 
     loop {
+        trace.in_loop(subscription.as_ref());
         let local_deadline = coordinator.local_deadline();
         let settling_deadline = coordinator.settling_deadline();
         tokio::select! {

@@ -19,6 +19,19 @@ pub trait SyncHost: Clone + Send + Sync + 'static {
     fn session_paused(&self) -> bool;
     async fn notifications_permitted(&self, request: bool) -> bool;
     async fn notify(&self, title: &str, body: &str);
+    /// A test host's stand-in for the platform output of each session.
+    #[cfg(test)]
+    fn local_audio_override(
+        &self,
+        _configuration: &crate::config::AppConfiguration,
+    ) -> Option<
+        Result<
+            std::sync::Arc<dyn speaker_volume_bridge_platform_audio::SystemAudioController>,
+            speaker_volume_bridge_platform_audio::PlatformAudioError,
+        >,
+    > {
+        None
+    }
 }
 
 /// Fork: shown when a tray client cannot reach machine-wide synchronization.

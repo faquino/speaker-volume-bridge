@@ -25,9 +25,10 @@ This page covers:
    because in session 0 the default output is not the one a person chose, and Windows moves it when
    the USB output is unplugged (spike results G4 and G7 in `session0-spike.md`). If the fixed output
    is unplugged at startup, a warning is logged and synchronization retries until it returns.
-3. It logs to `%ProgramData%\<identifier>\logs\speaker-volume-bridge.log.<date>`. Log lines record
-   status transitions only. They never include the configuration, device ids, speaker ids or
-   addresses.
+3. It logs to `%ProgramData%\<identifier>\logs\speaker-volume-bridge.log.<date>` and keeps the
+   newest 14 daily files. Its own lines record status transitions only and never include the
+   configuration, device ids or speaker ids. The runtime's reconnect warnings, shared with the
+   desktop app, quote the failed request, which includes the speaker's address.
 4. It takes `%ProgramData%\<identifier>\private\owner.lock` exclusively. A second `--console`, or an
    import while one runs, exits with code 4. Windows releases the lock when the process ends, even
    after a crash.

@@ -154,8 +154,10 @@ Never commit a certificate or private key.
 
 The `test-support` crate provides a local RenderingControl mock server and
 recorded XML fixtures for protocol and integration tests. Application logs are
-written as daily rolling files in the application log directory. Use `info` by
-default; enable `debug` or `trace` only for a short diagnostic session.
+written as daily rolling files in the application log directory, and only the
+newest 14 are kept: older ones are deleted at start and at each daily rotation.
+Use `info` by default; enable `debug` or `trace` only for a short diagnostic
+session.
 
 ## Phase tracking
 

@@ -42,6 +42,8 @@ speaker-volume-bridge-synchronization = { path = "../crates/synchronization" }
 tauri = { version = "2.12.0", features = ["image-png", "tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2.4.5"
+# Fork: the list of this computer's addresses (ADR 0905); the sonos crate's version.
+if-addrs = "0.15"
 thiserror.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true

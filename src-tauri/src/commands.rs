@@ -258,6 +258,7 @@ pub(crate) async fn save_configuration_on<H: crate::host::SyncHost>(
         current.disable_loudness_during_night_schedule;
     configuration.night_schedule_loudness_restore_speaker_id =
         current.night_schedule_loudness_restore_speaker_id.clone();
+    crate::runtime::address::keep_learned(&mut configuration, &current);
     if configuration.selected_sonos_id != current.selected_sonos_id {
         crate::night_schedule::restore_owned_loudness(&current).await?;
         configuration.night_schedule_loudness_restore_speaker_id = None;

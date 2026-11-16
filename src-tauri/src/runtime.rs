@@ -21,7 +21,9 @@ use speaker_volume_bridge_platform_audio::{
 use speaker_volume_bridge_sonos::SonosId;
 #[cfg(not(feature = "ui-demo"))]
 use speaker_volume_bridge_sonos::discover;
-use speaker_volume_bridge_sonos::{CallbackListener, GenaClient, SonosClient, SonosDevice};
+use speaker_volume_bridge_sonos::{
+    CallbackListener, DiscoveredDevice, GenaClient, SonosClient, SonosDevice,
+};
 use speaker_volume_bridge_synchronization::Synchronizer;
 use std::{
     net::{IpAddr, SocketAddr},
@@ -37,6 +39,7 @@ use tracing::warn;
 #[cfg(not(feature = "ui-demo"))]
 use url::Url;
 
+pub(crate) mod address;
 mod lifecycle;
 
 const SONOS_TIMEOUT: Duration = Duration::from_secs(3);
@@ -406,7 +409,10 @@ async fn run_session<H: SyncHost>(
         .timeout(SONOS_TIMEOUT)
         .build()
         .map_err(|_| RuntimeError::SonosUnavailable)?;
-    let device = resolve_device(&client, configuration).await?;
+    let configuration = &address::with_saved(app, configuration);
+    let found = resolve_located(&client, configuration).await?;
+    address::remember(app, configuration, &found.location);
+    let device = found.device;
     tracing::info!("resolved selected Sonos speaker");
     let speaker_name = display_speaker_name(&device.friendly_name);
     let audio = lifecycle::attach_audio(app, configuration)?;
@@ -826,6 +832,16 @@ pub(crate) async fn resolve_device(
     client: &SonosClient,
     configuration: &AppConfiguration,
 ) -> Result<SonosDevice, RuntimeError> {
+    resolve_located(client, configuration)
+        .await
+        .map(|found| found.device)
+}
+
+/// The selected speaker, with the address it answered at.
+async fn resolve_located(
+    client: &SonosClient,
+    configuration: &AppConfiguration,
+) -> Result<DiscoveredDevice, RuntimeError> {
     #[cfg(feature = "ui-demo")]
     {
         if configuration.selected_sonos_id.as_deref() != Some(crate::demo::SPEAKER_ID) {
@@ -837,7 +853,6 @@ pub(crate) async fn resolve_device(
         return client
             .retrieve_device(speaker.location.clone())
             .await
-            .map(|found| found.device)
             .map_err(|_| RuntimeError::SonosUnavailable);
     }
     #[cfg(not(feature = "ui-demo"))]
@@ -848,7 +863,7 @@ pub(crate) async fn resolve_device(
 async fn resolve_network_device(
     client: &SonosClient,
     configuration: &AppConfiguration,
-) -> Result<SonosDevice, RuntimeError> {
+) -> Result<DiscoveredDevice, RuntimeError> {
     let selected = SonosId::new(
         configuration
             .selected_sonos_id
@@ -862,9 +877,9 @@ async fn resolve_network_device(
         && is_sonos_speaker(&found.device)
         && found.device.id == selected
     {
-        return Ok(found.device);
+        return Ok(found);
     }
-    let locations = discover(DISCOVERY_TIMEOUT)
+    let locations = address::discover(DISCOVERY_TIMEOUT)
         .await
         .map_err(|_| RuntimeError::SonosUnavailable)?;
     for location in locations {
@@ -872,7 +887,7 @@ async fn resolve_network_device(
             && is_sonos_speaker(&found.device)
             && found.device.id == selected
         {
-            return Ok(found.device);
+            return Ok(found);
         }
     }
     Err(RuntimeError::SonosUnavailable)

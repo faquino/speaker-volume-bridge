@@ -16,6 +16,8 @@ const backend = createDemoBackend({
   edition: params.get('edition') ?? undefined,
   policyFailure: params.get('policyFailure') === 'true',
   policyDelay: Number(params.get('policyDelay') ?? 0),
+  readDelay: Number(params.get('readDelay') ?? 0),
+  revisions: params.get('revisions') === 'true',
   hour12: params.has('hour12') ? params.get('hour12') === 'true' : null,
   locale: params.get('locale'),
 });

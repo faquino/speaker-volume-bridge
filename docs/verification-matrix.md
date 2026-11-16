@@ -11,11 +11,12 @@ Observed, not caused by this change:
   endpoint ID. Over two starts the service retried for about 7 minutes of running time, logging
   that the fixed output was not connected, until a save from a tray stored the new ID. A fixed
   output is matched by its ID only, and its absence shows as a generic error.
-- From the same day on, the speaker no longer answered at its stored address, and each connection
-  found it by discovery instead, about 5 s later: starts then synchronized 7.1 s after the last
-  failed attempt instead of 2 s. The service never stores a rediscovered address (ADR 0904).
-- That day the speaker was also unreachable for about two minutes, and the service reconnected by
-  itself.
+- From the same day on, the speaker had a new network address from the router, which the tester
+  confirmed in the Sonos app. Each connection first waited for the stored address and then found
+  the speaker by discovery, about 5 s later: starts then synchronized 7.1 s after the last failed
+  attempt instead of 2 s. The service never stores a rediscovered address (ADR 0904).
+- That day the speaker was also unreachable for about two minutes, around when its address
+  changed, and the service reconnected by itself.
 - An unplug ends a fixed-output session only if the output is written while it is gone: reads keep
   returning the last value. That explains the earlier USB result, where a write during the unplug
   ended the session.

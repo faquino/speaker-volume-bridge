@@ -30,7 +30,10 @@ struct Inner {
     published_schedule: Mutex<Option<Value>>,
     /// Serializes configuration requests, so the revision a request was
     /// checked against is still current when it applies. Taken before
-    /// `speaker_gate`, never inside it.
+    /// `speaker_gate`, never inside it. The one exception is the speaker
+    /// address the runtime saves (`runtime::address`): it raises the revision
+    /// without this lock, and a save keeps that address instead of the form's
+    /// (ADR 0905).
     writes: tokio::sync::Mutex<()>,
     shutdown: watch::Sender<bool>,
     /// Raised by every `speaker-settings-changed` and every change a client
@@ -42,6 +45,19 @@ struct Inner {
     speaker_settings: tokio::sync::Mutex<Option<(u64, SpeakerSettings)>>,
 }
 
+/// Revisions keep rising across service restarts, so a settings window that
+/// compares the revision it shows with a newer one never mistakes a restarted
+/// service's configuration for an older one (ADR 0905). Each process starts
+/// at its start time in milliseconds; a change adds one.
+fn first_revision() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| u64::try_from(since.as_millis()).ok())
+        .unwrap_or(0)
+        .max(1)
+}
+
 impl ServiceHost {
     pub fn new(state: AppState) -> Self {
         let (events, _) = broadcast::channel(256);
@@ -50,7 +66,7 @@ impl ServiceHost {
             state,
             last_status: Mutex::default(),
             events,
-            revision: AtomicU64::new(1),
+            revision: AtomicU64::new(first_revision()),
             published_configuration: Mutex::default(),
             published_schedule: Mutex::default(),
             writes: tokio::sync::Mutex::new(()),
@@ -133,27 +149,44 @@ impl ServiceHost {
     }
 
     /// The speaker's settings, read at most once per change: requests that
-    /// arrive together wait for the same reading.
+    /// arrive together wait for the same reading. A reading that started
+    /// after a request arrived answers it, even when a change notice came in
+    /// while it ran; otherwise notices that come faster than a reading takes
+    /// would queue one reading per request, each waiting for all before it.
     pub async fn speaker_settings<F, R>(&self, read: F) -> SpeakerSettings
     where
         F: FnOnce() -> R,
         R: Future<Output = SpeakerSettings>,
     {
+        let wanted = self.0.settings_generation.load(Ordering::SeqCst);
         let mut cached = self.0.speaker_settings.lock().await;
-        let generation = self.0.settings_generation.load(Ordering::SeqCst);
-        if let Some((read_at, settings)) = *cached
-            && read_at == generation
+        if let Some((started, settings)) = *cached
+            && started >= wanted
         {
             return settings;
         }
+        let started = self.0.settings_generation.load(Ordering::SeqCst);
         let settings = read().await;
-        *cached = Some((generation, settings));
+        *cached = Some((started, settings));
         settings
     }
 
     /// After a client acted on the speaker, the next request reads it again.
     pub fn speaker_settings_changed(&self) {
         self.0.settings_generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub fn settings_generation(&self) -> u64 {
+        self.0.settings_generation.load(Ordering::SeqCst)
+    }
+
+    /// Holds the speaker reading, as a reading that never ends would.
+    #[cfg(test)]
+    pub async fn hold_speaker_settings(
+        &self,
+    ) -> tokio::sync::MutexGuard<'_, Option<(u64, SpeakerSettings)>> {
+        self.0.speaker_settings.lock().await
     }
 
     /// The state a newly connected client starts from.
@@ -212,6 +245,12 @@ impl SyncHost for ServiceHost {
             "runtime-status-changed" => self.record_status(&payload),
             "night-schedule-changed" if !self.schedule_changed(&payload) => return Ok(()),
             "speaker-settings-changed" => self.speaker_settings_changed(),
+            // A configuration write of the service's own, such as a saved
+            // speaker address: clients get it with its revision instead.
+            "configuration-changed" => {
+                self.publish_configuration();
+                return Ok(());
+            }
             _ => {}
         }
         self.broadcast(ServerMessage::Event {
@@ -349,6 +388,28 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_restarted_service_continues_above_the_earlier_revisions() {
+        let earlier = host(AppConfiguration::default());
+        for enabled in [true, false, true] {
+            earlier
+                .app_state()
+                .configuration
+                .lock()
+                .unwrap()
+                .disable_loudness_during_night_schedule = enabled;
+            earlier.publish_configuration();
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let restarted = host(AppConfiguration::default());
+        assert!(
+            restarted.revision() > earlier.revision(),
+            "{} after {}",
+            restarted.revision(),
+            earlier.revision()
+        );
+    }
+
+    #[tokio::test]
     async fn an_unchanged_schedule_status_is_not_relayed() {
         let host = host(AppConfiguration::default());
         let mut events = host.subscribe();
@@ -395,6 +456,69 @@ pub(super) mod tests {
         host.speaker_settings(read).await;
         host.speaker_settings(read).await;
         assert_eq!(reads.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn change_notices_faster_than_a_reading_do_not_queue_readings() {
+        let host = host(AppConfiguration::default());
+        let reads = std::sync::atomic::AtomicU32::new(0);
+        // Each reading takes 5 s, like one that first waits for a speaker
+        // address that no longer answers.
+        let read = || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            SpeakerSettings::default()
+        };
+        // A notice every 5 s, for as long as the windows keep asking.
+        let notices = async {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            loop {
+                host.emit("speaker-settings-changed", ()).unwrap();
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        };
+        // Two settings windows ask again after each answer.
+        let requests = async {
+            let mut answered = Vec::new();
+            for _ in 0..12 {
+                let started = tokio::time::Instant::now();
+                tokio::join!(host.speaker_settings(read), host.speaker_settings(read));
+                answered.push(started.elapsed());
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            answered
+        };
+        let answered = tokio::select! {
+            answered = requests => answered,
+            _ = notices => unreachable!("notices never end"),
+        };
+        // One reading answers both windows: they never wait for each other's.
+        assert_eq!(reads.load(Ordering::SeqCst), 12);
+        assert!(
+            answered.iter().all(|wait| *wait <= Duration::from_secs(5)),
+            "{answered:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_service_configuration_write_reaches_clients_with_a_revision() {
+        let host = host(AppConfiguration::default());
+        let mut events = host.subscribe();
+        let first = host.revision();
+        host.app_state()
+            .configuration
+            .lock()
+            .unwrap()
+            .last_known_sonos_address = Some("http://speaker.invalid/xml".into());
+        host.emit("configuration-changed", ()).unwrap();
+
+        assert_eq!(host.revision(), first + 1);
+        let messages: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(matches!(
+            messages.as_slice(),
+            [message] if matches!(message.as_ref(), ServerMessage::Configuration { configuration, .. }
+                if configuration.last_known_sonos_address.as_deref() == Some("http://speaker.invalid/xml"))
+        ));
     }
 
     #[tokio::test]

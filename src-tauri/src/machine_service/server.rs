@@ -4,7 +4,8 @@ use super::{
     dispatch::{Caller, dispatch},
     host_impl::ServiceHost,
     ipc::{
-        ClientMessage, MAX_CLIENT_FRAME, PROTOCOL, ServerMessage, read_frame, win32, write_frame,
+        Access, ClientMessage, FORWARDED, MAX_CLIENT_FRAME, PROTOCOL, ServerMessage, access,
+        read_frame, win32, write_frame,
     },
 };
 use std::{io, sync::Arc, time::Duration};
@@ -16,6 +17,18 @@ use tokio::{
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUESTS_PER_CLIENT: usize = 8;
+/// A tray reads everything the service sends as it arrives. One that has not
+/// taken a message in this long has stopped, and its connection is closed; it
+/// connects again and starts over from the current state.
+const WRITE_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(10)
+};
+pub const BUSY: &str = "The service is busy with this account's earlier requests. Try again.";
+/// Well within the tray's `client::REQUEST_TIMEOUT` (30 s).
+pub const READ_DEADLINE: Duration = Duration::from_secs(25);
+pub const TOO_SLOW: &str = "The speaker took too long to answer. Try again.";
 /// Far more trays than one computer has accounts; bounds what local clients
 /// can make the service hold.
 const MAX_CONNECTIONS: usize = 32;
@@ -169,14 +182,24 @@ async fn connection(
             continue;
         }
         let stopping = matches!(message.as_ref(), ServerMessage::Stopping);
-        if write_frame(&mut writer, message.as_ref()).await.is_err() || stopping {
-            break;
+        match tokio::time::timeout(WRITE_TIMEOUT, write_frame(&mut writer, message.as_ref())).await
+        {
+            Ok(Ok(())) if !stopping => {}
+            Ok(_) => break,
+            Err(_) => {
+                tracing::warn!(
+                    session,
+                    "a tray client stopped reading; closing its connection"
+                );
+                break;
+            }
         }
     }
     tracing::debug!(session, "tray client disconnected");
 }
 
-/// Reads one client's requests and runs them, at most a few at a time. The
+/// Reads one client's requests and runs them, at most a few at a time. It
+/// never stops reading: a request beyond that is answered at once. The
 /// running requests end with this task.
 async fn requests(
     mut reader: tokio::io::ReadHalf<NamedPipeServer>,
@@ -187,6 +210,7 @@ async fn requests(
 ) {
     let limit = Arc::new(Semaphore::new(REQUESTS_PER_CLIENT));
     let mut running = JoinSet::new();
+    let mut turned_away = false;
     while let Ok(Some(message)) =
         read_frame::<_, ClientMessage>(&mut reader, MAX_CLIENT_FRAME).await
     {
@@ -200,8 +224,29 @@ async fn requests(
         else {
             break; // A second Hello is a protocol error.
         };
-        let Ok(permit) = Arc::clone(&limit).acquire_owned().await else {
-            break;
+        let Ok(permit) = Arc::clone(&limit).try_acquire_owned() else {
+            // Only a known request name goes into the log, never client text.
+            let op = FORWARDED
+                .iter()
+                .find(|known| **known == op)
+                .copied()
+                .unwrap_or("unknown");
+            if turned_away {
+                tracing::debug!(session, op, "turned away a request beyond the limit");
+            } else {
+                tracing::warn!(session, op, "a tray client has too many requests running");
+                turned_away = true;
+            }
+            let busy = ServerMessage::Response {
+                id,
+                ok: None,
+                error: Some(BUSY.into()),
+                revision: None,
+            };
+            if responses.send(busy).await.is_err() {
+                break;
+            }
+            continue;
         };
         let host = host.clone();
         let responses = responses.clone();
@@ -212,24 +257,48 @@ async fn requests(
                 session,
                 console: console(),
             };
-            let result = dispatch(&host, caller, &op, args, base_revision).await;
-            let (ok, error, revision) = match result {
-                Ok(answer) => (Some(answer.value), None, answer.revision),
-                Err(error) => (None, Some(error), None),
-            };
-            let _ = responses
-                .send(ServerMessage::Response {
-                    id,
-                    ok,
-                    error,
-                    revision,
-                })
-                .await;
+            let response = answer(&host, caller, id, &op, args, base_revision).await;
+            let _ = responses.send(response).await;
             drop(permit);
         });
     }
     // The client stopped sending; let what it already asked for finish.
     while running.join_next().await.is_some() {}
+}
+
+/// Runs one request. A read that has not finished by `READ_DEADLINE` is given
+/// up, so every request is answered before the tray's own timeout. Reads only
+/// look at the speaker, the outputs or the state, so giving one up changes
+/// nothing; changes always run to the end.
+async fn answer(
+    host: &ServiceHost,
+    caller: Caller,
+    id: u64,
+    op: &str,
+    args: serde_json::Value,
+    base_revision: Option<u64>,
+) -> ServerMessage {
+    let request = dispatch(host, caller, op, args, base_revision);
+    let result = if access(op) == Some(Access::Read) {
+        tokio::time::timeout(READ_DEADLINE, request)
+            .await
+            .unwrap_or_else(|_| {
+                tracing::warn!(op, "a read took too long and was given up");
+                Err(TOO_SLOW.into())
+            })
+    } else {
+        request.await
+    };
+    let (ok, error, revision) = match result {
+        Ok(answer) => (Some(answer.value), None, answer.revision),
+        Err(error) => (None, Some(error), None),
+    };
+    ServerMessage::Response {
+        id,
+        ok,
+        error,
+        revision,
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -451,6 +520,161 @@ mod tests {
         win32::server_owned_by_system(&pipe).unwrap();
         assert_eq!(win32::server_session(&pipe).unwrap(), own_session());
     }
+    /// This test process's own session is the console, whatever other tests
+    /// make of `CONSOLE` meanwhile.
+    fn own_console() -> u32 {
+        own_session()
+    }
+
+    async fn welcomed(name: &str) -> TestClient {
+        let mut client = TestClient::connect(name).await;
+        client
+            .send(&ClientMessage::Hello { protocol: PROTOCOL })
+            .await;
+        client
+            .next(|m| matches!(m, ServerMessage::Welcome { .. }))
+            .await;
+        client
+    }
+
+    #[tokio::test]
+    async fn a_client_that_stops_reading_is_disconnected() {
+        let host = host_with_store(
+            crate::machine_service::tests::service_configuration(),
+            ConfigStore::new(std::env::temp_dir().join("unused-server-reader-test.json")),
+        );
+        let name = name("stopped-reader");
+        let serving = tokio::spawn(
+            Listener::bind(name.clone())
+                .unwrap()
+                .serve(host.clone(), own_console),
+        );
+        let mut client = welcomed(&name).await;
+        // The tray reads nothing more, and the service has plenty to send.
+        let large = "x".repeat(32 << 10);
+        for _ in 0..16 {
+            host.emit("test-event", &large).unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        // Reading again finds what was sent, then the end of the connection.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Ok(Some(_)) = read_frame::<_, ServerMessage>(
+                &mut client.reader,
+                super::super::ipc::MAX_SERVER_FRAME,
+            )
+            .await
+            {}
+        })
+        .await
+        .expect("the connection stayed open");
+        host.begin_shutdown();
+        tokio::time::timeout(Duration::from_secs(3), serving)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn requests_beyond_the_limit_are_turned_away_and_reading_goes_on() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(directory.path().join("config.json"));
+        let configuration = crate::machine_service::tests::service_configuration();
+        store.save(&configuration).unwrap();
+        let host = host_with_store(configuration, store);
+        let name = name("limit");
+        let serving = tokio::spawn(
+            Listener::bind(name.clone())
+                .unwrap()
+                .serve(host.clone(), own_console),
+        );
+        let mut client = welcomed(&name).await;
+        let revision = host.revision();
+        // Every configuration change waits while another one is applied.
+        let writes = host.writes().lock().await;
+        let change = |id| ClientMessage::Request {
+            id,
+            op: "set_disable_loudness_during_night_schedule".into(),
+            args: serde_json::json!({ "enabled": true }),
+            base_revision: Some(revision),
+        };
+        for id in 1..=REQUESTS_PER_CLIENT as u64 {
+            client.send(&change(id)).await;
+        }
+        // Each further request, of any kind, is answered at once.
+        let over = REQUESTS_PER_CLIENT as u64 + 1;
+        client.send(&change(over)).await;
+        client
+            .send(&ClientMessage::Request {
+                id: over + 1,
+                op: "list_audio_outputs".into(),
+                args: serde_json::json!({}),
+                base_revision: None,
+            })
+            .await;
+        for id in [over, over + 1] {
+            let answer = client
+                .next(|m| matches!(m, ServerMessage::Response { id: got, .. } if *got == id))
+                .await;
+            assert_eq!(error_of(&answer), Some(BUSY), "{id}");
+        }
+
+        // Once the waiting changes run, one applies and the rest were made
+        // against the revision it replaced.
+        drop(writes);
+        let mut errors = Vec::new();
+        for id in 1..=REQUESTS_PER_CLIENT as u64 {
+            let answer = client
+                .next(|m| matches!(m, ServerMessage::Response { id: got, .. } if *got == id))
+                .await;
+            errors.push(error_of(&answer).map(str::to_owned));
+        }
+        assert_eq!(
+            errors.iter().filter(|error| error.is_none()).count(),
+            1,
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().flatten().all(|error| error == STALE),
+            "{errors:?}"
+        );
+        host.begin_shutdown();
+        tokio::time::timeout(Duration::from_secs(3), serving)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_takes_too_long_is_given_up_before_the_tray_times_out() {
+        let host = host_with_store(
+            crate::machine_service::tests::service_configuration(),
+            ConfigStore::new(std::env::temp_dir().join("unused-server-deadline-test.json")),
+        );
+        let held = host.hold_speaker_settings().await;
+        let started = tokio::time::Instant::now();
+        let request = answer(
+            &host,
+            Caller {
+                session: 1,
+                console: 1,
+            },
+            7,
+            "get_speaker_settings",
+            serde_json::json!({}),
+            None,
+        );
+        // The tray gives up after 30 s.
+        let response = tokio::time::timeout(Duration::from_secs(30), request)
+            .await
+            .expect("the read was still running when the tray gave up");
+        assert!(matches!(response, ServerMessage::Response { id: 7, .. }));
+        assert_eq!(error_of(&response), Some(TOO_SLOW));
+        let waited = started.elapsed();
+        assert!(waited >= READ_DEADLINE, "{waited:?}");
+        assert!(waited < Duration::from_secs(30), "{waited:?}");
+        drop(held);
+    }
+
     #[tokio::test]
     async fn another_protocol_version_is_turned_away() {
         let host = host_with_store(

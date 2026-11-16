@@ -44,7 +44,9 @@ The code is in `src-tauri/src/machine_service/ipc.rs` and `src-tauri/src/machine
   slot before it accepts, so further clients wait in the pipe, not in the service. A client retries
   a busy pipe every 50 ms for about 2 s.
 - **In-flight limit:** each connection runs at most 8 requests at a time (`REQUESTS_PER_CLIENT`).
-  Further requests wait for one to finish. Requests that are still running end with the connection.
+  Requests that are still running end with the connection. Amended by
+  [ADR 0905](0905-speaker-address-and-pipe-flow.md): a further request is answered at once as
+  busy, instead of waiting, so the service never stops reading a connection.
 - **Greeting:** a client must send `Hello` within 5 s, or the connection ends.
 
 ### Access control on the pipe
@@ -140,8 +142,10 @@ From the service to the tray:
 
 ### Revisions
 
-`ServiceHost` in `src-tauri/src/machine_service/host_impl.rs` counts configuration revisions,
-starting at 1. `publish_configuration` runs after every Configure request and after every event the
+`ServiceHost` in `src-tauri/src/machine_service/host_impl.rs` counts configuration revisions. Each
+service process starts at its start time in milliseconds, so revisions keep rising across restarts
+(amended by [ADR 0905](0905-speaker-address-and-pipe-flow.md); before, every process started at
+1). `publish_configuration` runs after every Configure request and after every event the
 service emits. When the configuration differs from the one last published, it raises the revision,
 whatever changed it: a tray request or the Night Mode worker. It then broadcasts `Configuration`
 with the new revision.
@@ -206,6 +210,12 @@ reports notifications as permitted, because permission is per account (`host_imp
     connected, or when the connection ends or 30 s pass before the service answers. When a
     forwarded `get_speaker_settings` or diagnostics request fails, the tray answers it itself, with
     empty speaker settings or diagnostics from its mirror, so the settings window still loads.
+    Since [ADR 0905](0905-speaker-address-and-pipe-flow.md), 30 s without an answer also ends the
+    connection, and the tray connects again;
+  - "The service is busy with this account's earlier requests. Try again." (`server::BUSY`),
+    for a request beyond the in-flight limit (ADR 0905);
+  - "The speaker took too long to answer. Try again." (`server::TOO_SLOW`), for a read still
+    running after 25 s (`server::READ_DEADLINE`, ADR 0905).
 - Authorization depends on the caller's session, not its account. Any process in the console
   session can act and configure.
 - A command added upstream fails the classification test until it is put in one of the two lists

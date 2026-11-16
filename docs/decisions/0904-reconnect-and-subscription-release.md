@@ -97,7 +97,8 @@ drops that subscription when it expires.
 **Not addressed here**, and left for later:
 - **Speaker address.** A re-discovered speaker address is not kept between sessions or saved, so
   after the speaker's address changes, each reconnect first tries the old one. On the target PC
-  that added about 5 s to every connection.
+  that added about 5 s to every connection. Addressed by
+  [ADR 0905](0905-speaker-address-and-pipe-flow.md).
 - **Fixed output identity.** A Fixed output is matched by its endpoint ID only. When Windows gives
   the device a new ID, the service retries until a tray saves the new one.
 - **Speaker identity.** The speaker's identity is not rechecked before a new SUBSCRIBE after a lost

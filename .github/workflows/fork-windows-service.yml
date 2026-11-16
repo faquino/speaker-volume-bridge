@@ -112,3 +112,7 @@ jobs:
       - run: pnpm --dir ui run lint
       - run: pnpm --dir ui test
       - run: pnpm --dir ui run build
+      # The browser tests, including the settings-window refresh guards of
+      # ADR 0905. Upstream's own browser test workflow is disabled in the fork.
+      - run: pnpm --dir ui exec playwright install --with-deps chromium
+      - run: pnpm --dir ui run test:ui

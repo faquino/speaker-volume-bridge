@@ -110,6 +110,12 @@ the session ends. Retries come every 2 seconds for the first minute of a
 generation, and a session that ran for 30 seconds starts the backoff over. See
 [ADR 0904](decisions/0904-reconnect-and-subscription-release.md).
 
+When the speaker answers at a new address, the session that found it there saves it. The next
+connections and every speaker read go straight to that address, instead of waiting for the old one
+and then for discovery. In the settings window, a speaker change notice no longer discards a
+refresh that is under way; each speaker reading is shown unless a later one already was. See
+[ADR 0905](decisions/0905-speaker-address-and-pipe-flow.md).
+
 ## Write suppression
 
 Both Sonos and local adapters mark callback origin:

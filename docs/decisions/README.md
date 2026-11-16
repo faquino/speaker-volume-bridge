@@ -50,3 +50,5 @@ collide with upstream records.
 - [0903-service-ipc-authorization](0903-service-ipc-authorization.md)
 
 - [0904-reconnect-and-subscription-release](0904-reconnect-and-subscription-release.md)
+
+- [0905-speaker-address-and-pipe-flow](0905-speaker-address-and-pipe-flow.md)

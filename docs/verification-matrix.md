@@ -17,6 +17,17 @@ Observed, not caused by this change:
   attempt instead of 2 s. The service never stores a rediscovered address (ADR 0904).
 - That day the speaker was also unreachable for about two minutes, around when its address
   changed, and the service reconnected by itself.
+- With the slower speaker reads, the second account's settings window stayed incomplete. The output
+  and speaker lists stayed empty, and the speaker settings showed as temporarily unavailable. The
+  volumes it showed stopped following the keys, yet the header still said Connected and
+  synchronization kept working. Restarting the service brought the window's volumes back. The code
+  explains it as follows:
+  - Each speaker read in the service took about 5 s.
+  - The service announces a speaker-settings change every 5 s.
+  - A settings window discards any refresh that a change notice overlaps.
+  - The tray's requests then queued in the service until the pipe stopped moving.
+  - The incomplete Speaker and Follow lists offered only the current entries plus "no speaker" and
+    "follow the system output", and the service refuses to save either of those.
 - An unplug ends a fixed-output session only if the output is written while it is gone: reads keep
   returning the last value. That explains the earlier USB result, where a write during the unplug
   ended the session.

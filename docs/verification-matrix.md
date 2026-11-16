@@ -1,5 +1,25 @@
 # Hardware verification matrix
 
+## Faster reconnects and subscription release, 2026-11-09 to 2026-11-16 (fork, ADR 0904)
+
+| Check | Automated coverage | Manual reproduction | Result |
+| --- | --- | --- | --- |
+| The service synchronizes soon after the network is ready, releases its speaker subscription whenever a session ends, and stops quickly | `runtime::lifecycle` tests against a loopback speaker that records every request: retries every 2 s for the first minute, then doubling to 30 s; a session of 30 s or more starts the delays over; every session end, stop and restart releases its subscription, including a SUBSCRIBE still waiting for its reply; a stopped generation never touches local audio. `host` test: the Night Mode worker stops while a speaker call hangs. `demo` test: a stale UNSUBSCRIBE keeps the newer subscription. `logging` test: at most 14 log files are kept. Fork CI builds and tests the `machine-service` feature. | Install over the previous per-machine install. Restart twice and press the volume keys on the sign-in screen. Unplug the USB output for a few seconds and for longer, back on the same port. Stop and start the service. Save a setting from a tray. Cut the speaker's power, stop and start the service, and power the speaker again. Use the computer for a week. | Passed 2026-11-09 to 2026-11-16 on the target PC: Windows 11, USB optical output, a real Sonos speaker, two accounts. After the reinstall the service ran and both trays connected. Over 10 computer starts it synchronized 32.2 to 32.3 s after it started (41 s before) and 2.0 to 2.1 s after its last failed attempt (16 s before). On the sign-in screen the speaker followed the keys steadily about 26 to 28 s after the screen appeared, also on the authentication step. Every stop that held a subscription released it (14 of 14) and took 0.13 to 0.31 s; stops without one took 0.06 s. A configuration save from a tray restarted the runtime after releasing the previous subscription. USB unplugs of 3 s and 3 minutes on the same port did not end the session, and the speaker followed the keys again within about 2 s of the replug. With the speaker unpowered the session ended and the retries came 1, 2, 4 and 8 s apart; a service restart with the speaker still off synchronized 2.2 s after the speaker answered, 50 s after the start. A week of use, including a day of Windows repairs from safe mode, had no crash. Not exercised: the reset of the delays after a stable session (no session ended in a generation whose delay had grown), and log retention (fewer than 14 days of logs). Changing a setting and putting it back sent nothing, because a tray sends a save only when the machine settings change. |
+
+Observed, not caused by this change:
+- On the day of the Windows repairs, the fixed output came back from a restart under a new
+  endpoint ID. Over two starts the service retried for about 7 minutes of running time, logging
+  that the fixed output was not connected, until a save from a tray stored the new ID. A fixed
+  output is matched by its ID only, and its absence shows as a generic error.
+- From the same day on, the speaker no longer answered at its stored address, and each connection
+  found it by discovery instead, about 5 s later: starts then synchronized 7.1 s after the last
+  failed attempt instead of 2 s. The service never stores a rediscovered address (ADR 0904).
+- That day the speaker was also unreachable for about two minutes, and the service reconnected by
+  itself.
+- An unplug ends a fixed-output session only if the output is written while it is gone: reads keep
+  returning the last value. That explains the earlier USB result, where a write during the unplug
+  ended the session.
+
 ## Windows service and per-machine installer, 2026-11-06 to 2026-11-09 (fork, `machine-service`)
 
 | Check | Automated coverage | Manual reproduction | Result |

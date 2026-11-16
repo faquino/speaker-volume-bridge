@@ -96,7 +96,10 @@ drops that subscription when it expires.
 
 **Not addressed here**, and left for later:
 - **Speaker address.** A re-discovered speaker address is not kept between sessions or saved, so
-  after the speaker's address changes, each reconnect first tries the old one.
+  after the speaker's address changes, each reconnect first tries the old one. On the target PC
+  that added about 5 s to every connection.
+- **Fixed output identity.** A Fixed output is matched by its endpoint ID only. When Windows gives
+  the device a new ID, the service retries until a tray saves the new one.
 - **Speaker identity.** The speaker's identity is not rechecked before a new SUBSCRIBE after a lost
   subscription. With fallback polling on, the default, a failing read ends the session first.
 - **PC address.** If the PC's own address changes, the event callback goes stale. Fallback polling

@@ -124,6 +124,9 @@ How it is set up:
 - **Resume:** after sleep, the Night Mode worker reconciles at once. A PC in modern standby, like
   the target PC, sends services no resume event, so this does not run there. The worker still
   applies schedule transitions on its next pass.
+- **Output with a new ID:** after a driver change, Windows can give the USB output a new ID. The
+  service then logs that the fixed output is not connected and keeps retrying. Select the output
+  again in Settings from the console account.
 
 ## Per-machine installer
 

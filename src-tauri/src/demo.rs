@@ -30,6 +30,10 @@ struct DeviceState {
     values: HashMap<String, String>,
     callback: Option<Url>,
     sequence: u32,
+    // Each subscription gets its own id, so a stopped generation's UNSUBSCRIBE
+    // cannot end its replacement's subscription.
+    subscriptions: u32,
+    sid: String,
 }
 impl Default for DeviceState {
     fn default() -> Self {
@@ -50,6 +54,8 @@ impl Default for DeviceState {
             .collect(),
             callback: None,
             sequence: 0,
+            subscriptions: 0,
+            sid: String::new(),
         }
     }
 }
@@ -151,12 +157,19 @@ async fn serve(
                 }
                 state.callback = Some(url);
                 state.sequence = 0;
+                state.subscriptions = state.subscriptions.wrapping_add(1);
+                state.sid = format!("{SID}-{}", state.subscriptions);
+            } else if header(&request, "SID") != Some(state.sid.as_str()) {
+                stream.write_all(b"HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+                return Ok(());
             }
-            extra_headers = format!("SID: {SID}\r\nTIMEOUT: Second-300\r\n");
+            extra_headers = format!("SID: {}\r\nTIMEOUT: Second-300\r\n", state.sid);
             String::new()
         }
         "UNSUBSCRIBE" => {
-            state.callback = None;
+            if header(&request, "SID") == Some(state.sid.as_str()) {
+                state.callback = None;
+            }
             String::new()
         }
         "POST" => {
@@ -192,7 +205,7 @@ async fn serve(
                 reqwest::Method::from_bytes(b"NOTIFY").map_err(io::Error::other)?,
                 callback,
             )
-            .header("SID", SID)
+            .header("SID", state.sid.as_str())
             .header("SEQ", sequence)
             .header("NT", "upnp:event")
             .header("NTS", "upnp:propchange")
@@ -323,6 +336,53 @@ mod tests {
             .await
             .unwrap();
         gena.unsubscribe(&device, &subscription).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stopped_generations_unsubscribe_keeps_its_replacement_subscribed() {
+        let speaker = DemoSpeaker::start().await.unwrap();
+        let client = SonosClient::builder().build().unwrap();
+        let device = client
+            .retrieve_device(speaker.location.clone())
+            .await
+            .unwrap()
+            .device;
+        let gena = GenaClient::new(Duration::from_secs(2), 65536).unwrap();
+        let mut listeners = Vec::new();
+        let mut subscriptions = Vec::new();
+        for _ in 0..2 {
+            let listener = CallbackListener::bind(
+                "127.0.0.1:0".parse().unwrap(),
+                "127.0.0.1".parse().unwrap(),
+            )
+            .await
+            .unwrap();
+            let subscription = gena
+                .subscribe(&device, listener.callback_url(), Duration::from_secs(300))
+                .await
+                .unwrap();
+            listener.set_subscription(&subscription);
+            listeners.push(listener);
+            subscriptions.push(subscription);
+        }
+        assert_ne!(subscriptions[0].id, subscriptions[1].id);
+
+        // The old generation's release arrives after the new subscription.
+        gena.unsubscribe(&device, &subscriptions[0]).await.unwrap();
+        assert!(
+            gena.renew(&device, &subscriptions[0], Duration::from_secs(300))
+                .await
+                .is_err()
+        );
+        client
+            .set_volume(&device, SonosVolume::new(31).unwrap())
+            .await
+            .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(2), listeners[1].recv())
+            .await
+            .expect("the newer subscription still receives events")
+            .unwrap();
+        assert_eq!(event.volume_state.unwrap().state.volume.get(), 31);
     }
 
     async fn verify_saved_schedule_transitions(

@@ -34,8 +34,9 @@ const EXIT_USAGE: i32 = 2;
 const EXIT_CONFIGURATION: i32 = 3;
 const EXIT_BUSY: i32 = 4;
 
-/// Leaves room for an in-flight Night Mode request (3 s Sonos timeout) and
-/// stays inside the roughly 5 s Windows allows after a console close event.
+/// Leaves room for the runtime's subscription release (at most 1 s) and the
+/// local audio worker's join, while the Night Mode worker is aborted; stays
+/// inside the roughly 5 s Windows allows after a console close event.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(4);
 
 const USAGE: &str = "usage: --console | --service | --install-service | --stop-service | --uninstall-service | --import-config [--from <config.json>] [--force]";

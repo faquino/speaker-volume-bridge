@@ -1,10 +1,42 @@
 # Hardware verification matrix
 
+## Faster reconnects and subscription release, 2026-11-09 to 2026-11-16 (fork, ADR 0904)
+
+| Check | Automated coverage | Manual reproduction | Result |
+| --- | --- | --- | --- |
+| The service synchronizes soon after the network is ready, releases its speaker subscription whenever a session ends, and stops quickly | `runtime::lifecycle` tests against a loopback speaker that records every request: retries every 2 s for the first minute, then doubling to 30 s; a session of 30 s or more starts the delays over; every session end, stop and restart releases its subscription, including a SUBSCRIBE still waiting for its reply; a stopped generation never touches local audio. `host` test: the Night Mode worker stops while a speaker call hangs. `demo` test: a stale UNSUBSCRIBE keeps the newer subscription. `logging` test: at most 14 log files are kept. Fork CI builds and tests the `machine-service` feature. | Install over the previous per-machine install. Restart twice and press the volume keys on the sign-in screen. Unplug the USB output for a few seconds and for longer, back on the same port. Stop and start the service. Save a setting from a tray. Cut the speaker's power, stop and start the service, and power the speaker again. Use the computer for a week. | Passed 2026-11-09 to 2026-11-16 on the target PC: Windows 11, USB optical output, a real Sonos speaker, two accounts. After the reinstall the service ran and both trays connected. Over 10 computer starts it synchronized 32.2 to 32.3 s after it started (41 s before) and 2.0 to 2.1 s after its last failed attempt (16 s before). On the sign-in screen the speaker followed the keys steadily about 26 to 28 s after the screen appeared, also on the authentication step. Every stop that held a subscription released it (14 of 14) and took 0.13 to 0.31 s; stops without one took 0.06 s. A configuration save from a tray restarted the runtime after releasing the previous subscription. USB unplugs of 3 s and 3 minutes on the same port did not end the session, and the speaker followed the keys again within about 2 s of the replug. With the speaker unpowered the session ended and the retries came 1, 2, 4 and 8 s apart; a service restart with the speaker still off synchronized 2.2 s after the speaker answered, 50 s after the start. A week of use, including a day of Windows repairs from safe mode, had no crash. Not exercised: the reset of the delays after a stable session (no session ended in a generation whose delay had grown), and log retention (fewer than 14 days of logs). Changing a setting and putting it back sent nothing, because a tray sends a save only when the machine settings change. |
+
+Observed, not caused by this change:
+- On the day of the Windows repairs, the fixed output came back from a restart under a new
+  endpoint ID. Over two starts the service retried for about 7 minutes of running time, logging
+  that the fixed output was not connected, until a save from a tray stored the new ID. A fixed
+  output is matched by its ID only, and its absence shows as a generic error.
+- From the same day on, the speaker had a new network address from the router, which the tester
+  confirmed in the Sonos app. Each connection first waited for the stored address and then found
+  the speaker by discovery, about 5 s later: starts then synchronized 7.1 s after the last failed
+  attempt instead of 2 s. The service never stores a rediscovered address (ADR 0904).
+- That day the speaker was also unreachable for about two minutes, around when its address
+  changed, and the service reconnected by itself.
+- With the slower speaker reads, the second account's settings window stayed incomplete. The output
+  and speaker lists stayed empty, and the speaker settings showed as temporarily unavailable. The
+  volumes it showed stopped following the keys, yet the header still said Connected and
+  synchronization kept working. Restarting the service brought the window's volumes back. The code
+  explains it as follows:
+  - Each speaker read in the service took about 5 s.
+  - The service announces a speaker-settings change every 5 s.
+  - A settings window discards any refresh that a change notice overlaps.
+  - The tray's requests then queued in the service until the pipe stopped moving.
+  - The incomplete Speaker and Follow lists offered only the current entries plus "no speaker" and
+    "follow the system output", and the service refuses to save either of those.
+- An unplug ends a fixed-output session only if the output is written while it is gone: reads keep
+  returning the last value. That explains the earlier USB result, where a write during the unplug
+  ended the session.
+
 ## Windows service and per-machine installer, 2026-11-06 to 2026-11-09 (fork, `machine-service`)
 
 | Check | Automated coverage | Manual reproduction | Result |
 | --- | --- | --- | --- |
-| The service synchronizes for every account from the computer start, and the per-machine installer sets it up | `machine_service` tests: parsing of the service commands; a missing or incomplete configuration starts unconfigured, and a configuration saved while unconfigured still starts; invalid JSON stops with code 3; the client trusts only the pipe server whose process the service manager reports. Local build of the per-machine installer with the hooks. Not covered in CI: the service manager, the installer hooks, the sign-in screen. | Uninstall the per-user app in every account, keeping its data. Run the per-machine installer from one account. Check the service settings, the data folder permissions, the firewall rule and `MachineSync`. Open the tray in both accounts. Restart and press the volume keys on the sign-in screen before anyone signs in. Stop and start the service, end its process by force, reinstall over the top with both trays open, and use the computer for a few days. | Passed 2026-11-06 to 2026-11-09 on the target PC: Windows 11, USB optical output, a real Sonos speaker, two accounts. The service ran as LocalService, automatic, depending on the audio service, restarting after 5, 30 and 60 s, and accepting preshutdown. The existing data folder was kept, with SYSTEM and administrators full, LocalService modify, nobody else, and there was one firewall rule (local subnet, private and domain). It synchronized 23 ms after the install, and both accounts' trays connected, the second from the all-users Start menu entry. Over 9 computer starts, it synchronized before anyone signed in, each time 41 s after it started, and the volume keys on the sign-in screen moved the speaker. Trays that start at sign-in connected within 0.1 s. A stop showed in the trays at once, and they reconnected within 0.25 s of the start. After a forced end, the service manager restarted it after 5.0 s and the trays reconnected about 1 s later; a second one 8 minutes later waited 30 s, as configured. A reinstall over the top had the service running again within 5 s. It closed the other account's tray, which reconnected when opened again. Over 2.6 days with 6 sleeps (the longest 2 h 17 min) there was no reconnect outside computer starts and no crash. Two Night schedule saves from a tray reached the machine configuration. On one start the fixed output appeared late and was attached on the next attempt. Not reported: the latency and the number of Start menu entries. |
+| The service synchronizes for every account from the computer start, and the per-machine installer sets it up | `machine_service` tests: parsing of the service commands; a missing or incomplete configuration starts unconfigured, and a configuration saved while unconfigured still starts; invalid JSON stops with code 3; the client trusts only the pipe server whose process the service manager reports. Local build of the per-machine installer with the hooks. Not covered in CI: the service manager, the installer hooks, the sign-in screen. | Uninstall the per-user app in every account, keeping its data. Run the per-machine installer from one account. Check the service settings, the data folder permissions, the firewall rule and `MachineSync`. Open the tray in both accounts. Restart and press the volume keys on the sign-in screen before anyone signs in. Stop and start the service, end its process by force, reinstall over the top with both trays open, and use the computer for a few days. | Passed 2026-11-06 to 2026-11-09 on the target PC: Windows 11, USB optical output, a real Sonos speaker, two accounts. The service ran as LocalService, automatic, depending on the audio service, restarting after 5, 30 and 60 s, and accepting preshutdown. The existing data folder was kept, with SYSTEM and administrators full, LocalService modify, nobody else, and there was one firewall rule (local subnet, private and domain). It synchronized 23 ms after the install, and both accounts' trays connected, the second from the all-users Start menu entry. Over 9 computer starts, it synchronized before anyone signed in, each time 41 s after it started, and the volume keys on the sign-in screen moved the speaker. Trays that start at sign-in connected within 0.1 s. A stop showed in the trays at once, and they reconnected within 0.25 s of the start. After a forced end, the service manager restarted it after 5.0 s and the trays reconnected about 1 s later; a second one 8 minutes later waited 30 s, as configured. A reinstall over the top had the service running again within 5 s. It closed the other account's tray, which reconnected when opened again. Over 2.6 days with 6 sleeps (the longest 2 h 17 min) there was no reconnect outside computer starts and no crash. Two Night schedule saves from a tray reached the machine configuration. On one start the fixed output appeared late and was attached on the next attempt. The installer asked only for administrator approval, as an app from an unknown publisher. Latency was minimal in both directions, and the second account's Start menu showed one entry. |
 
 Observed, not caused by this change:
 - At every computer start the first five attempts failed while the network was not ready, so
@@ -12,6 +44,13 @@ Observed, not caused by this change:
 - Uninstalling the per-user app leaves the firewall rules Windows added when each account allowed
   it through (inbound from any address on private networks, to a path in that account's folder).
   The runbook now says how to remove them.
+- On the sign-in screen the speaker followed the keys less steadily, as seen in the Sonos app.
+  Until the service synchronizes, the keys change only the local volume, and in two-way mode the
+  first synchronization applies the speaker's volume to the output, so earlier presses are lost.
+- Synchronization also runs while the speaker plays something other than its TV input, such as
+  music from the Sonos app, as upstream does.
+- The settings window may have appeared for an instant when a tray started at sign-in. This was
+  not confirmed.
 
 ## Windows tray clients of machine-wide sync, 2026-11-05 (fork, `machine-service`)
 

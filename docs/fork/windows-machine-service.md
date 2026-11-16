@@ -25,9 +25,10 @@ This page covers:
    because in session 0 the default output is not the one a person chose, and Windows moves it when
    the USB output is unplugged (spike results G4 and G7 in `session0-spike.md`). If the fixed output
    is unplugged at startup, a warning is logged and synchronization retries until it returns.
-3. It logs to `%ProgramData%\<identifier>\logs\speaker-volume-bridge.log.<date>`. Log lines record
-   status transitions only. They never include the configuration, device ids, speaker ids or
-   addresses.
+3. It logs to `%ProgramData%\<identifier>\logs\speaker-volume-bridge.log.<date>` and keeps the
+   newest 14 daily files. Its own lines record status transitions only and never include the
+   configuration, device ids or speaker ids. The runtime's reconnect warnings, shared with the
+   desktop app, quote the failed request, which includes the speaker's address.
 4. It takes `%ProgramData%\<identifier>\private\owner.lock` exclusively. A second `--console`, or an
    import while one runs, exits with code 4. Windows releases the lock when the process ends, even
    after a crash.
@@ -39,8 +40,11 @@ This page covers:
    4 s for both workers to return, flushes the log and exits with code 0. Without a console, for
    example as a scheduled task, it runs until it is stopped from outside.
 
-The GENA subscription is not yet released on stop; it lapses on the speaker after 300 s. That is a
-known upstream issue, scheduled as a separate fix.
+Within those 4 s, the runtime releases the speaker subscription with UNSUBSCRIBE (at most 1 s). The
+Night Mode worker is aborted even in the middle of a speaker call. After a failure, the runtime
+retries every 2 s for its first minute, so a computer start synchronizes soon after the network is
+ready. Later failures back off from 1 s to 30 s, and a session that ran for 30 s starts that over.
+See [ADR 0904](../decisions/0904-reconnect-and-subscription-release.md).
 
 `<identifier>` is the bundle identifier the build was made with:
 `io.github.faquino.oasvolumebridge` with the fork overlay, `ms.miguel.sonosvolumebridge.desktop`
@@ -117,7 +121,12 @@ How it is set up:
 - **Stopping:** on STOP or PRESHUTDOWN (15 s) the service reports "stop pending" from the control
   handler itself before anything else. windows-service frees the handler after a stop, so no
   further control may reach it.
-- **Resume:** after sleep, the Night Mode worker reconciles at once.
+- **Resume:** after sleep, the Night Mode worker reconciles at once. A PC in modern standby, like
+  the target PC, sends services no resume event, so this does not run there. The worker still
+  applies schedule transitions on its next pass.
+- **Output with a new ID:** after a driver change, Windows can give the USB output a new ID. The
+  service then logs that the fixed output is not connected and keeps retrying. Select the output
+  again in Settings from the console account.
 
 ## Per-machine installer
 

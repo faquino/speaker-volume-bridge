@@ -1,0 +1,114 @@
+# Fork only: checks the Windows machine-wide synchronization (docs/fork/README.md).
+# Upstream workflows run on pull requests to upstream; the fork pushes to its own branches,
+# so none of them builds the `machine-service` feature. This workflow reads the repository
+# and publishes nothing: no artifacts, comments, releases or secrets.
+name: Fork Windows service
+
+on:
+  push:
+    branches: [develop, "feat/**", "fix/**", "chore/**", "refactor/**", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-windows-service-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  rust:
+    name: Rust (Windows)
+    if: github.repository == 'faquino/speaker-volume-bridge'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fork-windows-${{ runner.arch }}
+      - run: cargo fmt --all --check
+      # Upstream lints only on Linux, so the Windows-only code is linted here.
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked -p speaker-volume-bridge --all-targets --features machine-service -- -D warnings
+      - run: cargo clippy --locked -p speaker-volume-bridge --all-targets --features ui-demo -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo test --locked -p speaker-volume-bridge --features machine-service
+      - run: cargo test --locked -p speaker-volume-bridge --features ui-demo
+
+  installer:
+    name: Per-machine installer (Windows)
+    needs: rust
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fork-windows-${{ runner.arch }}
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "lts/*"
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - name: Build the per-machine installer
+        shell: pwsh
+        run: ./scripts/fork/build-windows-service.ps1 --debug
+      - name: Check the installer
+        shell: pwsh
+        run: |
+          # The build script must put back the manifest the Tauri CLI rewrites.
+          git diff --exit-code -- src-tauri/Cargo.toml
+          $installers = @(Get-ChildItem target/debug/bundle/nsis -Filter '*-setup.exe')
+          if ($installers.Count -ne 1) { throw "expected one installer, found $($installers.Count)" }
+          $script = Get-ChildItem target/debug -Recurse -Filter installer.nsi | Select-Object -First 1
+          if (-not $script) { throw 'the generated installer script is missing' }
+          if (-not (Select-String -Path $script.FullName -SimpleMatch 'service-hooks.nsh' -Quiet)) {
+            throw 'the service hooks are not in the installer'
+          }
+          if (-not (Select-String -Path $script.FullName -SimpleMatch '!define INSTALLMODE "perMachine"' -Quiet)) {
+            throw 'the installer is not per machine'
+          }
+          if (Select-String -Path $script.FullName -SimpleMatch 'distribution.json' -Quiet) {
+            throw 'the fork must not ship an upstream distribution manifest'
+          }
+
+  frontend:
+    name: Frontend
+    if: github.repository == 'faquino/speaker-volume-bridge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "lts/*"
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - run: pnpm --dir ui install --frozen-lockfile
+      - run: pnpm --dir ui run format
+      - run: pnpm --dir ui run lint
+      - run: pnpm --dir ui test
+      - run: pnpm --dir ui run build

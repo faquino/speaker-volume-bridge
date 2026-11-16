@@ -44,3 +44,9 @@ Records that exist only in this fork. They are numbered from 0900 so they never
 collide with upstream records.
 
 - [0901-session-gated-runtime](0901-session-gated-runtime.md)
+
+- [0902-windows-machine-service](0902-windows-machine-service.md)
+
+- [0903-service-ipc-authorization](0903-service-ipc-authorization.md)
+
+- [0904-reconnect-and-subscription-release](0904-reconnect-and-subscription-release.md)

@@ -169,7 +169,8 @@ async fn reconcile_scheduled_loudness(
 }
 #[allow(clippy::too_many_lines)] // One worker owns the selected speaker schedule lifecycle.
 pub fn start<H: SyncHost>(app: H) {
-    tauri::async_runtime::spawn(async move {
+    let stop = app.clone();
+    let worker = tauri::async_runtime::spawn(async move {
         let mut controller = NightModeController::default();
         let mut previous_zone = String::new();
         let mut previous_time = Timestamp::now();
@@ -366,6 +367,7 @@ pub fn start<H: SyncHost>(app: H) {
             app.refresh_speaker_controls();
         }
     });
+    crate::host::abort_on_stop(stop, worker);
 }
 fn publish<H: SyncHost>(app: &H, status: ScheduleStatus) {
     if let Ok(mut current) = app.app_state().schedule_status.lock() {

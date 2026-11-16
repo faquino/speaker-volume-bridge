@@ -208,9 +208,21 @@ mod tests {
 
     #[test]
     fn a_folder_this_account_created_is_not_trusted() {
-        // Tests run unelevated, so the owner is this user, not the
-        // administrators or SYSTEM.
         let directory = tempfile::tempdir().unwrap();
+        // An elevated administrator's folders belong to the administrators by
+        // default, as on CI runners; make this user the owner, as a standard
+        // user's folder would be.
+        let user = format!(
+            "{}\\{}",
+            std::env::var("USERDOMAIN").unwrap(),
+            std::env::var("USERNAME").unwrap()
+        );
+        let set = Command::new(system_tool("icacls.exe"))
+            .arg(directory.path())
+            .args(["/setowner", &user, "/Q"])
+            .status()
+            .unwrap();
+        assert!(set.success());
         assert!(!owned_by_system(directory.path()).unwrap());
     }
 

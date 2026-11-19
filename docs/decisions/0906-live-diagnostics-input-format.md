@@ -35,7 +35,9 @@ In `ui/src/diagnostics-readings.ts` and `ui/src/main.ts`:
   One reading runs at a time, 3 s (`DIAGNOSTICS_POLL_MS`) after the previous periodic reading
   ended. The pause is measured on the monotonic clock (`performance.now()`), so setting the system
   clock back does not stop the readings. The check rides the existing one-second status poll. Focus
-  is not needed. If the window cannot be asked, no periodic reading starts.
+  is not needed. If the window cannot be asked, no periodic reading starts. While Settings is closed
+  or minimized, the window is still asked every 3 to 4 s whether it is shown; that sends nothing to
+  the service or the speaker.
 - **Ordering.** Every Diagnostics reading is numbered when it starts: full refresh, periodic,
   technical details, **Use TV audio**. The one that started last is shown, so an older reading that
   ends late cannot bring back an old format (`DiagnosticsReadings.accept`).
@@ -64,6 +66,12 @@ In `ui/src/diagnostics-readings.ts` and `ui/src/main.ts`:
   In machine-wide mode the request goes through the pipe as a read, and the service answers it.
 - With Settings closed or minimized, or on another page, the window does not read Diagnostics on its
   own.
+- When Settings is shown again, the row keeps the reading from before until a new one lands. That
+  is usually 1 to 3 s, and at most about 4 s plus one reading:
+  - the refresh on focus waits for speaker discovery, about 2 s;
+  - the periodic reading starts 0 to 4 s after the window is shown.
+
+  On the target PC the old format showed first and the current one within a few seconds.
 - Windows does not report a window that other windows cover, that sits on another virtual desktop,
   or whose session is locked or switched away from. Such a window still counts as shown and keeps
   reading. On the target PC, with Settings left open on Diagnostics in both accounts, the service
@@ -73,6 +81,10 @@ In `ui/src/diagnostics-readings.ts` and `ui/src/main.ts`:
 - **Not changed:** the five-second backup refresh of speaker settings keeps its own check of the
   page's visibility. Closing Settings does not change that visibility (see Context), so it probably
   keeps reading the speaker settings while Settings is closed, as upstream does.
+- **Not changed:** with the technical details expanded, every redraw of the window still reads
+  Diagnostics once, also while Settings is closed. The details are drawn open, which reports a
+  toggle, and the toggle reads them, as upstream does. While Settings is closed, a redraw comes from
+  a change saved in the other account, a learned speaker address or an update check.
 
 **Tests:**
 - `ui/src/diagnostics-readings.test.mjs`: ordering, one periodic reading at a time, the pause after

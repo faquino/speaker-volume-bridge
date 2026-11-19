@@ -33,15 +33,23 @@ In `ui/src/diagnostics-readings.ts` and `ui/src/main.ts`:
     `isMinimized`, which `core:default` allows.
 
   One reading runs at a time, 3 s (`DIAGNOSTICS_POLL_MS`) after the previous periodic reading
-  ended. The check rides the existing one-second status poll. Focus is not needed. If the window
-  cannot be asked, no periodic reading starts.
+  ended. The pause is measured on the monotonic clock (`performance.now()`), so setting the system
+  clock back does not stop the readings. The check rides the existing one-second status poll. Focus
+  is not needed. If the window cannot be asked, no periodic reading starts.
 - **Ordering.** Every Diagnostics reading is numbered when it starts: full refresh, periodic,
   technical details, **Use TV audio**. The one that started last is shown, so an older reading that
   ends late cannot bring back an old format (`DiagnosticsReadings.accept`).
-- **Redraws.** The newest format and technical-details report are kept, and every redraw draws
-  them.
-- **Failures.** A failed reading shows "Unavailable", as a failed full refresh already did. Before
-  this change, a failed reading after **Use TV audio** kept the old text.
+- **Technical details and redraws.** While the technical details are expanded, each reading shown
+  also replaces their report. The newest format and report are kept, and every redraw draws them.
+  Text is written only when it changed. WebKit replaces the text, and any selection in it, even
+  when the same text is written again; Chromium, and so WebView2, keeps it.
+- **Failures.** A failed periodic, full refresh or **Use TV audio** reading shows "Unavailable", as
+  a failed full refresh already did. Before this change, a failed reading after **Use TV audio**
+  kept the old text. A failed reading on opening the technical details still shows a notice and
+  leaves the row, as before; the next periodic reading replaces it. A reading fails only when the
+  command itself fails, for example when the service turns a request away. An unreachable speaker
+  is a successful reading without a format, and so is the report a tray builds while the service
+  cannot be reached.
 
 ## Consequences
 
@@ -56,14 +64,22 @@ In `ui/src/diagnostics-readings.ts` and `ui/src/main.ts`:
   In machine-wide mode the request goes through the pipe as a read, and the service answers it.
 - With Settings closed or minimized, or on another page, the window does not read Diagnostics on its
   own.
+- Windows does not report a window that other windows cover, that sits on another virtual desktop,
+  or whose session is locked or switched away from. Such a window still counts as shown and keeps
+  reading. On the target PC, with Settings left open on Diagnostics in both accounts, the service
+  answers both, one reading each every 3 to 4 s.
+- On Linux under Wayland, a minimized window is not reported as minimized, so it keeps reading too.
+  The fork builds only for Windows.
 - **Not changed:** the five-second backup refresh of speaker settings keeps its own check of the
-  page's visibility.
+  page's visibility. Closing Settings does not change that visibility (see Context), so it probably
+  keeps reading the speaker settings while Settings is closed, as upstream does.
 
 **Tests:**
 - `ui/src/diagnostics-readings.test.mjs`: ordering, one periodic reading at a time, the pause after
   each, and no periodic reading while the page is not shown.
 - `ui/tests/diagnostics-refresh.spec.ts`, on each platform's styling:
   - a format change shows without focus;
+  - the expanded technical details follow it too;
   - a redraw after `configuration-changed` keeps the format;
   - with the native window hidden, Diagnostics is not read for 5 s, and once the window is shown
     again it is read again.

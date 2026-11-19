@@ -46,6 +46,22 @@ for (const platform of ['macos', 'windows', 'linux']) {
     });
   });
 
+  test(`${platform} the expanded technical details follow the speaker too`, async ({ page }) => {
+    await openDiagnostics(page, platform);
+    await page.locator('#technical-details summary').click();
+    await expect(page.locator('#diagnostic-payload')).toContainText('Stereo PCM (simulated)');
+
+    // Move the focus away from Settings, as when another app plays.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await invoke(page, 'preview_set_input_format', { format: 'No input' });
+    await expect(page.locator('#diagnostic-payload')).toContainText(
+      '"audioInputFormat": "No input"',
+      {
+        timeout: 6_000,
+      },
+    );
+  });
+
   test(`${platform} a redraw keeps the input format shown`, async ({ page }) => {
     await openPreview(page, `platform=${platform}&revisions=true`);
     await page.getByRole('button', { name: 'Diagnostics', exact: true }).click();

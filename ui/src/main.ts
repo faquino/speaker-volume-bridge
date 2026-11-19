@@ -1068,15 +1068,16 @@ async function refreshDiagnostics(event: Event): Promise<void> {
 // event reports it. While the Diagnostics page is shown, read it again every
 // few seconds (see diagnostics-readings.ts), even when the window is not
 // focused: the format changes while another app plays.
+// The schedule uses the monotonic clock, so a clock set back does not pause it.
 async function pollDiagnostics(): Promise<void> {
   const shown = snapshot !== null && activePage === 'diagnostics' && !document.hidden;
-  const reading = diagnosticsReadings.beginPoll(Date.now(), shown);
+  const reading = diagnosticsReadings.beginPoll(performance.now(), shown);
   if (reading === undefined) return;
   try {
     if (await settingsWindowShown())
       showDiagnostics(reading, await invoke<Diagnostics>('diagnostics').catch(() => null));
   } finally {
-    diagnosticsReadings.endPoll(Date.now());
+    diagnosticsReadings.endPoll(performance.now());
   }
 }
 
@@ -1094,15 +1095,19 @@ async function settingsWindowShown(): Promise<boolean> {
   }
 }
 
+// Text is written only when it changed. WebKit replaces the text, and with it
+// any selection, even when the same text is written again.
 function showDiagnostics(reading: number, diagnostics: Diagnostics | null): void {
   if (!diagnosticsReadings.accept(reading)) return;
   audioInputText = inputFormatText(diagnostics?.audioInputFormat);
   const audioInput = document.querySelector<HTMLElement>('#diagnostic-audio-input');
-  if (audioInput) audioInput.textContent = audioInputText;
+  if (audioInput && audioInput.textContent !== audioInputText)
+    audioInput.textContent = audioInputText;
   if (!diagnostics) return;
   diagnosticPayload = JSON.stringify(diagnostics, null, 2);
   const payload = document.querySelector<HTMLPreElement>('#diagnostic-payload');
-  if (payload && diagnosticDetailsVisible) payload.textContent = diagnosticPayload;
+  if (payload && diagnosticDetailsVisible && payload.textContent !== diagnosticPayload)
+    payload.textContent = diagnosticPayload;
 }
 async function exportDiagnostics(): Promise<void> {
   notice(await invoke<string>('export_diagnostics'));

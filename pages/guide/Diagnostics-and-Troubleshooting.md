@@ -4,7 +4,7 @@ layout: guide
 
 # Diagnostics and troubleshooting
 
-Start on the **Diagnostics** page. It shows the connection label, selected speaker, speaker volume, speaker input format when available, selected computer output, output volume, mute state, and speaker-search result.
+Start on the **Diagnostics** page. It shows the connection label, selected speaker, speaker volume, speaker input format when available (read again every few seconds while the page is open), selected computer output, output volume, mute state, and speaker-search result.
 
 ## If disabling Start at login reports Operation not permitted on macOS
 

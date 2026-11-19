@@ -28,6 +28,7 @@ let pendingNavigationRequest: SettingsNavigationRequest | null = pendingSettings
   ? { revision: navigationRevision, page: pendingSettingsNavigation }
   : null;
 let releaseHeldNavigation: (() => void) | null = null;
+let settingsWindowVisible = true;
 mockIPC(
   (command, args) => {
     if (command === 'take_pending_settings_navigation') {
@@ -62,6 +63,13 @@ mockIPC(
     if (command === 'ui_demo_enabled') return true;
     if (command === 'ui_demo_platform') return new URLSearchParams(location.search).get('ui');
     if (command === 'plugin:app|version') return 'Preview';
+    // Fork: whether the Settings window is shown, as the native window reports it.
+    if (command === 'plugin:window|is_visible') return settingsWindowVisible;
+    if (command === 'plugin:window|is_minimized') return false;
+    if (command === 'preview_set_window_visible') {
+      settingsWindowVisible = (args as { visible: boolean }).visible;
+      return null;
+    }
     return backend(command, args as Record<string, unknown>);
   },
   { shouldMockEvents: true },

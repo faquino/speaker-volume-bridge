@@ -252,6 +252,9 @@ polling enabled, fixed-deadline speaker health reads run every five seconds when
 subscribed and every second when unsubscribed, updating both synchronization and
 visible diagnostics. Optional settings also receive periodic backup refreshes,
 including controls that do not publish RenderingControl events.
+Fork (ADR 0906): while the Diagnostics page is shown in a visible, unminimized Settings
+window, the speaker input format is read again about every three seconds, because no
+speaker event reports it.
 
 Slider gestures preview locally and commit on release (keyboard: key release).
 Active gestures block background form replacement and control refresh. Settings

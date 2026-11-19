@@ -27,7 +27,7 @@ Changes from the Sonos app or another controller refresh Settings and the tray t
 
 **Use TV audio** asks a supported home-theater speaker to select its television input. Speakers without a compatible home-theater input reject the command without changing their source.
 
-The Diagnostics page can show the current **Speaker input format** when the device exposes it.
+The Diagnostics page can show the current **Speaker input format** when the device exposes it. While the page is open, it is read again every few seconds, so it follows audio starting and stopping.
 
 ## Tray controls
 

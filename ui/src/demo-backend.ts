@@ -54,6 +54,8 @@ export function createDemoBackend(
     bass: 0,
   };
   let revision = 1;
+  let audioInputFormat = 'Stereo PCM (simulated)';
+  let diagnosticsReads = 0;
   const shown = () =>
     options.revisions ? { ...snapshot, configurationRevision: revision } : snapshot;
   // Every write that returns the snapshot raises the revision, as the service does.
@@ -207,14 +209,21 @@ export function createDemoBackend(
         return;
       }
       case 'diagnostics':
+        diagnosticsReads += 1;
         return {
           ...snapshot,
           configurationPresent: true,
           speakerName: snapshot.sonosName,
           message: 'Simulated devices — no hardware connected.',
-          audioInputFormat: 'Stereo PCM (simulated)',
+          audioInputFormat,
           sanitized: true,
         };
+      // Fork: the speaker's input format changes as audio starts and stops.
+      case 'preview_set_input_format':
+        audioInputFormat = (payload as { format: string }).format;
+        return;
+      case 'preview_diagnostics_reads':
+        return diagnosticsReads;
       case 'export_diagnostics':
         return 'Preview only — no file written.';
       case 'reset_configuration':

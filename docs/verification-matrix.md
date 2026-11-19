@@ -1,5 +1,11 @@
 # Hardware verification matrix
 
+## Live Diagnostics input format (fork, ADR 0906)
+
+| Check | Automated coverage | Manual reproduction | Result |
+| --- | --- | --- | --- |
+| Diagnostics follows the speaker input format while it is shown, without focus, and stops reading it once Settings is closed | `ui/src/diagnostics-readings.test.mjs`: readings shown in the order they started, one periodic reading at a time with a pause after each, none while the page is not shown. `ui/tests/diagnostics-refresh.spec.ts` against the browser preview, on each platform's styling: a format change shows without focus; a redraw after `configuration-changed` keeps the format; with the native window hidden there is no reading for 5 s, and once it is shown again there is. Each browser test failed against the code without the change. Not covered: a real WebView2 window, and the real speaker's format codes. | On the target PC, with machine-wide sync, open Settings on Diagnostics in each account and leave it unfocused. Start and stop audio in another app, and wait 10 minutes after a stop. Close Settings, change the format while it is closed, and reopen it from the tray. Not checked by hand: that a closed window stops reading, because the service's own health reads reach the speaker anyway. | Pending on the target PC. |
+
 ## Saved speaker address, settings refresh and pipe flow (fork, ADR 0905)
 
 | Check | Automated coverage | Manual reproduction | Result |
@@ -25,7 +31,8 @@ Observed, not caused by this change:
   starts again after No input. The speaker's own fade-in is audible but not bothersome, so the
   tester chose to leave this as it is: the app does not hold back a speaker volume of 0.
 - The Diagnostics input format is read again only when the settings window gains focus or changes
-  page, so it kept showing no input while audio played.
+  page, so it kept showing no input while audio played. ADR 0906 reads it again while the page is
+  shown.
 
 ## Faster reconnects and subscription release, 2026-11-09 to 2026-11-16 (fork, ADR 0904)
 

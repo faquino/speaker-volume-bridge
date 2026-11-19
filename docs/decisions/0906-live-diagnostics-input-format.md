@@ -1,0 +1,83 @@
+# ADR 0906: Read the speaker input format again while Diagnostics is shown
+
+**Status:** Accepted (fork decision, 2026-11-19)
+
+Fork ADRs are numbered from 0900 so they never collide with upstream records.
+
+## Context
+
+- **The input format is read only on request.** Diagnostics shows the speaker input format from
+  DeviceProperties `GetZoneInfo` (`HTAudioIn`). The window reads it on a full refresh (at load, on
+  focus, on a page change and after writes), on opening the technical details and after **Use TV
+  audio**. No speaker event that the app subscribes to reports it.
+- **The format follows the audio.** On the target PC the speaker shows PCM 2.0 while the computer
+  plays, PCM 2.0 no audio as soon as playback stops, and No input about 10 minutes later. The
+  tester watched the row while starting audio in another app. The settings window had no focus, so
+  the row kept the format of its last refresh.
+- **Each redraw reset the row.** Every full redraw of the window wrote "Unavailable" in the row, and
+  only a full refresh wrote the format back. A redraw after `configuration-changed`, sent when
+  another account saves or when the service stores a learned address (ADR 0905), left "Unavailable"
+  until the next refresh.
+- **The page is not told when Settings closes.** Closing Settings only hides the window
+  (`src-tauri/src/lib.rs`). Hiding a window does not hide its webview (`WindowMessage::Hide` in
+  `tauri-runtime-wry` sets only the native window's visibility), so the page cannot rely on its own
+  visibility to know.
+
+## Decision
+
+In `ui/src/diagnostics-readings.ts` and `ui/src/main.ts`:
+- **Periodic reading.** Diagnostics is read again while all of these hold:
+  - the Diagnostics page is the active page;
+  - the page is visible;
+  - the native window is visible and not minimized. The window is asked through `isVisible` and
+    `isMinimized`, which `core:default` allows.
+
+  One reading runs at a time, 3 s (`DIAGNOSTICS_POLL_MS`) after the previous periodic reading
+  ended. The check rides the existing one-second status poll. Focus is not needed. If the window
+  cannot be asked, no periodic reading starts.
+- **Ordering.** Every Diagnostics reading is numbered when it starts: full refresh, periodic,
+  technical details, **Use TV audio**. The one that started last is shown, so an older reading that
+  ends late cannot bring back an old format (`DiagnosticsReadings.accept`).
+- **Redraws.** The newest format and technical-details report are kept, and every redraw draws
+  them.
+- **Failures.** A failed reading shows "Unavailable", as a failed full refresh already did. Before
+  this change, a failed reading after **Use TV audio** kept the old text.
+
+## Consequences
+
+- The row follows the speaker within about 4 s: the 3 s pause, up to 1 s until the next status poll
+  tick, and the reading itself.
+- While the page is shown, each periodic reading costs what any Diagnostics reading costs:
+  - the speaker's device description from the stored address, plus `GetZoneInfo`, about every 3 to
+    4 s;
+  - with the speaker unreachable, up to 3 s waiting for the stored address and 2 s of discovery,
+    then the 3 s pause.
+
+  In machine-wide mode the request goes through the pipe as a read, and the service answers it.
+- With Settings closed or minimized, or on another page, the window does not read Diagnostics on its
+  own.
+- **Not changed:** the five-second backup refresh of speaker settings keeps its own check of the
+  page's visibility.
+
+**Tests:**
+- `ui/src/diagnostics-readings.test.mjs`: ordering, one periodic reading at a time, the pause after
+  each, and no periodic reading while the page is not shown.
+- `ui/tests/diagnostics-refresh.spec.ts`, on each platform's styling:
+  - a format change shows without focus;
+  - a redraw after `configuration-changed` keeps the format;
+  - with the native window hidden, Diagnostics is not read for 5 s, and once the window is shown
+    again it is read again.
+- The browser tests were run against the code without this change, and all of them failed. The
+  hidden-window test also failed with only the window check removed.
+
+**Upstream-file hooks:**
+- `ui/src/main.ts`:
+  - the import and the kept reading (`diagnosticsReadings`, `audioInputText`, `diagnosticPayload`);
+  - the Diagnostics template draws the kept format and report;
+  - `pollDiagnostics` in the `startStatusPolling` interval;
+  - `refreshAudioInputFormat`, `refreshDiagnostics` and `refreshAllSettings` show their reading
+    through `showDiagnostics`;
+  - the new `pollDiagnostics`, `settingsWindowShown` and `showDiagnostics`.
+- `ui/src/demo-backend.ts`: `preview_set_input_format` and `preview_diagnostics_reads`.
+- `ui/src/preview.ts`: the native window's visibility (`plugin:window|is_visible`,
+  `plugin:window|is_minimized`) and `preview_set_window_visible`.

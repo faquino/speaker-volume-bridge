@@ -20,6 +20,10 @@ Observed, not caused by this change:
   of silence, and a Sonos ramp type that resets the volume to 0 and then rises quickly is documented
   by third parties. No Sonos document confirms the link. In two-way mode the app applies every
   speaker volume it reads, whatever the value.
+  The tester then watched the speaker input format. When playback stops it turns from PCM 2.0 to
+  PCM 2.0 no audio at once, and to No input about 10 minutes later. The dip happens when audio
+  starts again after No input. The speaker's own fade-in is audible but not bothersome, so the
+  tester chose to leave this as it is: the app does not hold back a speaker volume of 0.
 - The Diagnostics input format is read again only when the settings window gains focus or changes
   page, so it kept showing no input while audio played.
 

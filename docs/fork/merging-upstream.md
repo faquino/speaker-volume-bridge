@@ -329,6 +329,10 @@ Upstream changes that break this:
   upstream's `src-tauri/windows/installer.nsi`; the overlays do not replace it. After a template
   change, check that it still:
   - passes the full path to both `CheckIfAppIsRunning` calls;
+  - calls `CheckIfAppIsRunning` in `Section Install` and `Section Uninstall` only after
+    `NSIS_HOOK_PREINSTALL` and `NSIS_HOOK_PREUNINSTALL`. The hooks close every account's tray and
+    wait for them to exit; a check that ran first would find them, and Restart Manager cannot close
+    a tray in another session;
   - includes `{{installer_hooks}}` and inserts `NSIS_HOOK_PREINSTALL`, `NSIS_HOOK_POSTINSTALL`,
     `NSIS_HOOK_PREUNINSTALL` and `NSIS_HOOK_POSTUNINSTALL`;
   - declares `$UpdateMode` and `$DeleteAppDataCheckboxState`, and includes `utils.nsh` (for
@@ -395,6 +399,7 @@ Select-String -Path $nsi -SimpleMatch 'service-hooks.nsh' -Quiet                
 Select-String -Path $nsi -SimpleMatch '!define INSTALLMODE "perMachine"' -Quiet     # True
 (Select-String -Path $nsi -SimpleMatch 'CheckIfAppIsRunning "$INSTDIR\').Count      # 2
 Select-String -Path $nsi -SimpleMatch 'distribution.json' -Quiet                    # False
+./scripts/tests/test-windows-service-hooks.ps1   # the hooks wait for closed trays (not in session 0)
 ```
 
 Also build the per-user installer (`./scripts/fork/build-windows.ps1 --debug`) when the merge

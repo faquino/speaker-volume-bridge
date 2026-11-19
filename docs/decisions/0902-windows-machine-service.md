@@ -163,12 +163,22 @@ The NSIS hooks only do what has to happen around the file copy:
 
 - **Before the copy:** set the service to disabled and stop it, so a pending crash restart cannot
   start it mid-copy. Close every account's tray with `taskkill`, because Restart Manager cannot
-  close processes in other sessions and would abort the install. End and delete the
-  `\oas-svc\console-localservice` test task, which would hold the owner lock.
+  close processes in other sessions and would abort the install. Then wait, up to about 30 s, until
+  no tray is left outside session 0 (amended 2026-11-19).
+  - **Why:** `taskkill` does not wait for the trays to exit. On the target PC, with account A's
+    Settings window open, the installer's own check still found a running copy right after the
+    hook. On OK it closed A's window, then aborted with "Failed to kill"; a retry installed. The
+    likely cause is a tray that was still exiting: account A's, or account B's, which Restart
+    Manager cannot close in another session. Not confirmed: its events were not collected.
+  - **Bound:** the wait also stops after a fixed number of rounds, so it ends even if the clock
+    jumps. It calls no method that PowerShell's Constrained Language mode blocks, and nsExec stops
+    it after 60 s without output. Then the install carries on as before.
+
+  End and delete the `\oas-svc\console-localservice` test task, which would hold the owner lock.
 - **After the copy:** add an all-users Start menu entry, then run `--install-service`. If it fails,
   show a warning (not with `/S`) and return its code.
 - **Uninstall:** first only stop the service, so a cancelled uninstall starts it again. Close every
-  account's tray. After the files are gone, delete the service with `sc.exe` and the firewall rule
+  account's tray, waiting for them as above. After the files are gone, delete the service with `sc.exe` and the firewall rule
   with `netsh.exe`, and remove `MachineSync`. Delete the `%ProgramData%` folder only when "Delete the
   application data" is ticked. An update only stops the service.
 - **An aborted install** makes the service automatic again and starts it.

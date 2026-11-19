@@ -89,6 +89,12 @@ jobs:
           if (Select-String -Path $script.FullName -SimpleMatch 'distribution.json' -Quiet) {
             throw 'the fork must not ship an upstream distribution manifest'
           }
+      # Uses the NSIS that the build downloaded. Hosted runners run steps as an elevated
+      # administrator; the test removes the debug privilege from its own token first, so that
+      # taskkill cannot end its slow stand-ins. In session 0 it only compiles the hook.
+      - name: Check how the installer hooks close the trays
+        shell: pwsh
+        run: ./scripts/tests/test-windows-service-hooks.ps1
 
   frontend:
     name: Frontend

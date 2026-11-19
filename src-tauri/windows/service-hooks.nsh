@@ -53,9 +53,24 @@ Function un.onUninstFailed
   done:
 FunctionEnd
 
+; How long to wait for the closed trays to exit (scripts/tests/test-windows-service-hooks.ps1
+; shortens it).
+!define /ifndef OAS_TRAY_EXIT_SECONDS 30
+
 ; Closes every account's tray (the service in session 0 is stopped separately).
+; taskkill does not wait for them to exit. Restart Manager checks right after
+; the hook, and a tray that is still exiting makes it offer to close it and then
+; abort with "Failed to kill" (the likely cause of one such abort on the target
+; PC, with a settings window open; not confirmed). So wait until none is left,
+; and after the bound carry on as before. The loop also stops after a number of
+; rounds, so the bound holds when the clock jumps; it calls no method that
+; Constrained Language mode blocks. nsExec's timeout backs it up.
 !macro OasCloseTrays
+  !define /redef /math OAS_TRAY_WAIT_MS ${OAS_TRAY_EXIT_SECONDS} + 30
+  !define /redef /math OAS_TRAY_WAIT_MS ${OAS_TRAY_WAIT_MS} * 1000
   nsExec::ExecToLog `"$SYSDIR\taskkill.exe" /F /FI "IMAGENAME eq ${MAINBINARYNAME}.exe" /FI "SESSION ne 0"`
+  Pop $0
+  nsExec::ExecToLog /TIMEOUT=${OAS_TRAY_WAIT_MS} `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$end = (Get-Date).AddSeconds(${OAS_TRAY_EXIT_SECONDS}); for ($$round = 0; $$round -lt ${OAS_TRAY_EXIT_SECONDS} * 4 -and (Get-Date) -lt $$end; $$round++) { $$left = @(Get-Process -Name '${MAINBINARYNAME}' -ErrorAction SilentlyContinue | Where-Object SessionId -NE 0); if ($$left.Count -eq 0) { exit 0 }; Start-Sleep -Milliseconds 250 }; 'Still running: ' + (($$left | ForEach-Object Id) -join ', '); exit 1"`
   Pop $0
 !macroend
 

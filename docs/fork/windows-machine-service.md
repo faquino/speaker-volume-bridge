@@ -168,11 +168,17 @@ The NSIS hooks (`service-hooks.nsh`) only do what has to happen around the file 
   - refuse a location outside Program Files, including with `/S` or `/P`, which skip the directory
     page;
   - set the service to disabled and stop it, so a pending crash restart cannot start it mid-copy;
+  - close every account's tray with `taskkill`, then wait up to about 30 s until none is left
+    outside session 0. Otherwise the installer's own check can find a tray that is still exiting
+    and stop with "Failed to kill". That is the likely cause of one such abort on the target PC,
+    with a Settings window open; not confirmed. `scripts/tests/test-windows-service-hooks.ps1`
+    checks the wait;
   - remove the `\oas-svc\` test task, which would hold the owner lock.
 - **After install:** add an all-users Start menu entry, then run `--install-service`. If that fails,
   show a warning (not with `/S`) and return its code.
 - **Uninstall:**
-  - first only stop the service, so a cancelled uninstall starts it again;
+  - first only stop the service, so a cancelled uninstall starts it again, then close the trays as
+    above;
   - afterwards delete the service, the firewall rule and `MachineSync` with system tools, by full
     path;
   - delete the ProgramData folder only when "Delete the application data" is ticked;

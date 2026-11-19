@@ -1,5 +1,11 @@
 # Hardware verification matrix
 
+## Installer waits for closed trays (fork, ADR 0902)
+
+| Check | Automated coverage | Manual reproduction | Result |
+| --- | --- | --- | --- |
+| An install over the top closes every account's tray, even one with its Settings window open, without asking and without "Failed to kill" | `scripts/tests/test-windows-service-hooks.ps1` compiles the hook's tray closing with NSIS and runs it against stand-in trays: one that `taskkill` ends at once, one that is still there seconds after `taskkill`, and one that never goes. The hook returns only once none is left, and gives up after its bound. Without the wait, the test fails because the hook returns while a tray is still exiting. The test first removes the debug privilege from its own token, so that an administrator's `taskkill` cannot end the slow stand-ins, and checks that it cannot. In session 0 it only compiles the hook. Fork CI runs it after building the installer. Run so far only from a non-elevated prompt, with Windows PowerShell and pwsh; not yet in fork CI. Constrained Language mode was checked by hand on the loop: it still ends after its bound. Not covered: a real tray with WebView2, another account's session, Restart Manager itself. | On the target PC, with machine-wide sync: open Settings on Diagnostics in account A, leave account B's tray running, and install over the top from account A. Collect the installer's Restart Manager events. | Pending on the target PC. |
+
 ## Live Diagnostics input format (fork, ADR 0906)
 
 | Check | Automated coverage | Manual reproduction | Result |
@@ -8,11 +14,12 @@
 
 Observed, not caused by this change:
 - The install over the top was started in account A with its Settings window open. After its hook
-  had closed both trays, the installer still found a running copy and asked to close it. It closed
-  account A's window and then stopped with "Failed to kill". Cancelling and running it again
-  installed without the question. The hook asks Windows to end the trays but does not wait for
-  them to exit, so account A's tray was probably still exiting when the installer checked. Not
-  confirmed: the installer's Restart Manager events were not collected.
+  had run `taskkill` on both trays, the installer still found a running copy and asked to close
+  it. It closed account A's window and then stopped with "Failed to kill". Cancelling and running
+  it again installed without the question. At the time the hook did not wait for the trays to
+  exit, so a tray, probably account A's, was still exiting when the installer checked. Not
+  confirmed: the installer's Restart Manager events were not collected. The hook now waits (see
+  "Installer waits for closed trays").
 - With the Balanced volume feel, a highest speaker volume above 55% left the speaker at 55% with
   the output at 100%. This is upstream's documented behavior: the Balanced curve ends at 55%, and
   the cap only lowers it. Direct and Scaled can reach a higher cap. The Volume page does not say

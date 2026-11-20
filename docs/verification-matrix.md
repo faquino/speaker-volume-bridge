@@ -1,5 +1,23 @@
 # Hardware verification matrix
 
+## Live Diagnostics input format (fork, ADR 0906)
+
+| Check | Automated coverage | Manual reproduction | Result |
+| --- | --- | --- | --- |
+| Diagnostics follows the speaker input format while it is shown, without focus, and stops reading it once Settings is closed | `ui/src/diagnostics-readings.test.mjs`: readings shown in the order they started, one periodic reading at a time with a pause after each, none while the page is not shown. `ui/tests/diagnostics-refresh.spec.ts` against the browser preview, on each platform's styling: a format change shows without focus, and the expanded technical details follow it; a redraw after `configuration-changed` keeps the format; with the native window hidden there is no reading for 5 s, and once it is shown again there is. Each browser test failed against the code without the change. Not covered: a real WebView2 window, and the real speaker's format codes. | On the target PC, with machine-wide sync, open Settings on Diagnostics in each account and leave it unfocused. Start and stop audio in another app, and wait 10 minutes after a stop. Close Settings, change the format while it is closed, and reopen it from the tray. Not checked by hand: that a closed window stops reading, because the service's own health reads reach the speaker anyway. | Passed 2026-11-19 on the target PC: Windows 11, USB optical output, a real Sonos speaker, two accounts. With Settings on Diagnostics in account A and the focus in a player, the row changed with no click: PCM 2.0 while playing, PCM 2.0 no audio about 6 to 7 s after a pause, PCM 2.0 again about 5 s after resuming, and No input 10 min 7 s after a pause. These times include the speaker's own detection. Account B did the same with account A's window left open on Diagnostics, so both windows were reading. Settings was closed or minimized, the playback changed, and the window was shown again about 10 s later. The row first showed the format from before, then the current one within a few seconds. During the test the service logged no warning, and no log had a request timeout, a busy answer or a tray disconnected for not reading. Not checked by hand: that a closed window stops reading. |
+
+Observed, not caused by this change:
+- The install over the top was started in account A with its Settings window open. After its hook
+  had closed both trays, the installer still found a running copy and asked to close it. It closed
+  account A's window and then stopped with "Failed to kill". Cancelling and running it again
+  installed without the question. The hook asks Windows to end the trays but does not wait for
+  them to exit, so account A's tray was probably still exiting when the installer checked. Not
+  confirmed: the installer's Restart Manager events were not collected.
+- With the Balanced volume feel, a highest speaker volume above 55% left the speaker at 55% with
+  the output at 100%. This is upstream's documented behavior: the Balanced curve ends at 55%, and
+  the cap only lowers it. Direct and Scaled can reach a higher cap. The Volume page does not say
+  so.
+
 ## Saved speaker address, settings refresh and pipe flow (fork, ADR 0905)
 
 | Check | Automated coverage | Manual reproduction | Result |
@@ -25,7 +43,8 @@ Observed, not caused by this change:
   starts again after No input. The speaker's own fade-in is audible but not bothersome, so the
   tester chose to leave this as it is: the app does not hold back a speaker volume of 0.
 - The Diagnostics input format is read again only when the settings window gains focus or changes
-  page, so it kept showing no input while audio played.
+  page, so it kept showing no input while audio played. ADR 0906 reads it again while the page is
+  shown.
 
 ## Faster reconnects and subscription release, 2026-11-09 to 2026-11-16 (fork, ADR 0904)
 

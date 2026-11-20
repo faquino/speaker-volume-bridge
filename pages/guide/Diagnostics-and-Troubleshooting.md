@@ -4,7 +4,7 @@ layout: guide
 
 # Diagnostics and troubleshooting
 
-Start on the **Diagnostics** page. It shows the connection label, selected speaker, speaker volume, speaker input format when available, selected computer output, output volume, mute state, and speaker-search result.
+Start on the **Diagnostics** page. It shows the connection label, selected speaker, speaker volume, speaker input format when available (read again every few seconds while the page is open), selected computer output, output volume, mute state, and speaker-search result.
 
 ## If disabling Start at login reports Operation not permitted on macOS
 
@@ -73,7 +73,7 @@ Check whether the label says **Not supported by this speaker** or **Temporarily 
 
 ## Technical details
 
-Expand **Speaker technical details** to refresh and display a sanitized diagnostic snapshot. The exact internal state can distinguish synchronization, fallback, unavailable-device, and error conditions.
+Expand **Speaker technical details** to refresh and display a sanitized diagnostic snapshot. While it stays expanded, it is refreshed every few seconds. The exact internal state can distinguish synchronization, fallback, unavailable-device, and error conditions.
 
 **Export diagnostics** produces the sanitized diagnostic text. Review it before sharing. Do not paste raw logs, local paths, network addresses, device identifiers, host names, screenshots containing them, or other private details into a public issue.
 

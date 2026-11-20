@@ -18,6 +18,7 @@ import { listen } from '@tauri-apps/api/event';
 import { bindWindowFocus } from './window-appearance';
 import { connectionLabel } from './connection';
 import { diagnosticsDisclosureState } from './diagnostics';
+import { DiagnosticsReadings, inputFormatText } from './diagnostics-readings';
 import { desktopPlatform } from './platform';
 import { settingCaption } from './setting-caption';
 import { sizeSelectedControls } from './select-sizing';
@@ -168,6 +169,10 @@ let saveTimeout: number | undefined;
 let saveRevision = 0;
 let statusPoll: number | undefined;
 let diagnosticDetailsVisible = false;
+// Fork: the newest Diagnostics reading shown, kept so that a redraw shows it.
+const diagnosticsReadings = new DiagnosticsReadings();
+let audioInputText = inputFormatText(null);
+let diagnosticPayload: string | null = null;
 let speakerReadRequest = 0;
 // The newest speaker reading shown, and whether a notice-driven reading runs
 // (and another is due after it).
@@ -436,8 +441,8 @@ function render(nextSnapshot: Snapshot): void {
         ${panel(
           'diagnostics',
           `<div class="panel-heading"><h2>Diagnostics</h2><p>Live information about the speaker and audio output.</p></div>
-          <dl class="status-list"><div><dt>Connection</dt><dd id="diagnostic-connection">${escapeHtml(status)}</dd></div><div><dt>Speaker</dt><dd id="diagnostic-speaker">${escapeHtml(speakerName)}</dd></div><div><dt>Speaker volume</dt><dd id="diagnostic-sonos-volume">${volumeText(nextSnapshot.sonosVolume)}</dd></div><div><dt>Speaker input format</dt><dd id="diagnostic-audio-input">Unavailable</dd></div><div><dt>Selected output</dt><dd id="diagnostic-output">${escapeHtml(selectedOutputName(c))}</dd></div><div><dt>Output volume</dt><dd id="diagnostic-local-volume">${volumeText(nextSnapshot.localVolume)}</dd></div><div><dt>Mute</dt><dd id="diagnostic-mute">${muteText(nextSnapshot.muted)}</dd></div><div><dt>Speaker search</dt><dd>${escapeHtml(discoveryStatus)}</dd></div></dl>
-          <details class="technical-details" id="technical-details"${diagnosticDetailsVisible ? ' open' : ''}><summary>Speaker technical details</summary><p>Shows the saved speaker identity and local endpoint for troubleshooting.</p><pre id="diagnostic-payload">${diagnosticDetailsVisible ? 'Loading…' : ''}</pre></details>
+          <dl class="status-list"><div><dt>Connection</dt><dd id="diagnostic-connection">${escapeHtml(status)}</dd></div><div><dt>Speaker</dt><dd id="diagnostic-speaker">${escapeHtml(speakerName)}</dd></div><div><dt>Speaker volume</dt><dd id="diagnostic-sonos-volume">${volumeText(nextSnapshot.sonosVolume)}</dd></div><div><dt>Speaker input format</dt><dd id="diagnostic-audio-input">${escapeHtml(audioInputText)}</dd></div><div><dt>Selected output</dt><dd id="diagnostic-output">${escapeHtml(selectedOutputName(c))}</dd></div><div><dt>Output volume</dt><dd id="diagnostic-local-volume">${volumeText(nextSnapshot.localVolume)}</dd></div><div><dt>Mute</dt><dd id="diagnostic-mute">${muteText(nextSnapshot.muted)}</dd></div><div><dt>Speaker search</dt><dd>${escapeHtml(discoveryStatus)}</dd></div></dl>
+          <details class="technical-details" id="technical-details"${diagnosticDetailsVisible ? ' open' : ''}><summary>Speaker technical details</summary><p>Shows the saved speaker identity and local endpoint for troubleshooting.</p><pre id="diagnostic-payload">${diagnosticDetailsVisible ? escapeHtml(diagnosticPayload ?? 'Loading…') : ''}</pre></details>
           <div class="diagnostics-actions"><button class="secondary" type="button" id="export">Export diagnostics</button><button class="danger" type="button" id="reset">Reset settings</button></div>`,
         )}
         ${panel(
@@ -646,6 +651,7 @@ function refreshRuntimeStatus(nextSnapshot: Snapshot): void {
 function startStatusPolling(): void {
   if (statusPoll !== undefined) return;
   statusPoll = window.setInterval(() => {
+    void pollDiagnostics();
     void liveStatus
       .read(() => invoke<Snapshot>('get_snapshot'))
       .then(() => {
@@ -1041,13 +1047,8 @@ async function dismissUpdate(button: HTMLButtonElement): Promise<void> {
 }
 
 async function refreshAudioInputFormat(): Promise<void> {
-  try {
-    const diagnostics = await invoke<Diagnostics>('diagnostics');
-    const audioInput = document.querySelector<HTMLElement>('#diagnostic-audio-input');
-    if (audioInput) audioInput.textContent = diagnostics.audioInputFormat ?? 'Unavailable';
-  } catch {
-    /* Diagnostics remain usable when the speaker is unavailable. */
-  }
+  const reading = diagnosticsReadings.begin();
+  showDiagnostics(reading, await invoke<Diagnostics>('diagnostics').catch(() => null));
 }
 async function refreshDiagnostics(event: Event): Promise<void> {
   const details = event.currentTarget as HTMLDetailsElement;
@@ -1056,14 +1057,57 @@ async function refreshDiagnostics(event: Event): Promise<void> {
   if (!disclosureState.shouldRefresh) return;
 
   try {
-    const diagnostics = await invoke<Diagnostics>('diagnostics');
-    const audioInput = document.querySelector<HTMLElement>('#diagnostic-audio-input');
-    if (audioInput) audioInput.textContent = diagnostics.audioInputFormat ?? 'Unavailable';
-    const payload = document.querySelector<HTMLPreElement>('#diagnostic-payload');
-    if (payload) payload.textContent = JSON.stringify(diagnostics, null, 2);
+    const reading = diagnosticsReadings.begin();
+    showDiagnostics(reading, await invoke<Diagnostics>('diagnostics'));
   } catch (error) {
     notice(`Could not load diagnostics: ${String(error)}`);
   }
+}
+
+// Fork: the input format changes as audio starts and stops, and no speaker
+// event reports it. While the Diagnostics page is shown, read it again every
+// few seconds (see diagnostics-readings.ts), even when the window is not
+// focused: the format changes while another app plays.
+// The schedule uses the monotonic clock, so a clock set back does not pause it.
+async function pollDiagnostics(): Promise<void> {
+  const shown = snapshot !== null && activePage === 'diagnostics' && !document.hidden;
+  const reading = diagnosticsReadings.beginPoll(performance.now(), shown);
+  if (reading === undefined) return;
+  try {
+    if (await settingsWindowShown())
+      showDiagnostics(reading, await invoke<Diagnostics>('diagnostics').catch(() => null));
+  } finally {
+    diagnosticsReadings.endPoll(performance.now());
+  }
+}
+
+// Closing Settings only hides the window, and the page is not told: it stays
+// "visible" to the document. Ask the window, so that a closed or minimized
+// Settings window stops reading the speaker.
+async function settingsWindowShown(): Promise<boolean> {
+  if (!isTauri()) return true;
+  const settings = getCurrentWindow();
+  try {
+    const [visible, minimized] = await Promise.all([settings.isVisible(), settings.isMinimized()]);
+    return visible && !minimized;
+  } catch {
+    return false;
+  }
+}
+
+// Text is written only when it changed. WebKit replaces the text, and with it
+// any selection, even when the same text is written again.
+function showDiagnostics(reading: number, diagnostics: Diagnostics | null): void {
+  if (!diagnosticsReadings.accept(reading)) return;
+  audioInputText = inputFormatText(diagnostics?.audioInputFormat);
+  const audioInput = document.querySelector<HTMLElement>('#diagnostic-audio-input');
+  if (audioInput && audioInput.textContent !== audioInputText)
+    audioInput.textContent = audioInputText;
+  if (!diagnostics) return;
+  diagnosticPayload = JSON.stringify(diagnostics, null, 2);
+  const payload = document.querySelector<HTMLPreElement>('#diagnostic-payload');
+  if (payload && diagnosticDetailsVisible && payload.textContent !== diagnosticPayload)
+    payload.textContent = diagnosticPayload;
 }
 async function exportDiagnostics(): Promise<void> {
   notice(await invoke<string>('export_diagnostics'));
@@ -1124,6 +1168,7 @@ async function refreshAllSettings(): Promise<void> {
   const request = ++refreshRequest;
   const revision = editRevision;
   const speakerRead = ++speakerReadRequest;
+  const diagnosticsRead = diagnosticsReadings.begin();
   try {
     const [next, speaker, outputs, discovered, diagnostics, hour12, locale, nextUpdateStatus] =
       await Promise.all([
@@ -1168,11 +1213,7 @@ async function refreshAllSettings(): Promise<void> {
       localVolume: snapshot.localVolume,
       muted: snapshot.muted,
     });
-    const audioInput = document.querySelector('#diagnostic-audio-input');
-    if (audioInput) audioInput.textContent = diagnostics?.audioInputFormat ?? 'Unavailable';
-    const payload = document.querySelector('#diagnostic-payload');
-    if (payload && diagnosticDetailsVisible && diagnostics)
-      payload.textContent = JSON.stringify(diagnostics, null, 2);
+    showDiagnostics(diagnosticsRead, diagnostics);
   } catch {
     notice('Could not refresh settings. Check the speaker connection and try again.');
   } finally {

@@ -168,12 +168,14 @@ The NSIS hooks (`service-hooks.nsh`) only do what has to happen around the file 
   - refuse a location outside Program Files, including with `/S` or `/P`, which skip the directory
     page;
   - set the service to disabled and stop it, so a pending crash restart cannot start it mid-copy;
-  - close every account's tray with `taskkill`, then wait up to about 30 s until none is left
-    outside session 0. Otherwise the installer's own check can find a tray that is still exiting
-    and stop with "Failed to kill". That is the likely cause of one such abort on the target PC,
-    with a Settings window open; not confirmed. `scripts/tests/test-windows-service-hooks.ps1`
-    checks the wait;
-  - remove the `\oas-svc\` test task, which would hold the owner lock.
+  - remove the `\oas-svc\` test task, which would hold the owner lock;
+  - close every account's tray with `taskkill`. Last, wait up to about 30 s until Restart Manager
+    has seen nothing use the program file for 2 s in a row. Otherwise the installer's own check,
+    which asks the same right after, can find a tray that is still exiting, or another program
+    that has the file open, and stop with "Failed to kill". On the target PC the program it could
+    not close was Windows' inventory service (`InventorySvc`), twice. When the hook waits, the
+    installer's details name what uses the file and say when it became free.
+    `scripts/tests/test-windows-service-hooks.ps1` checks the wait.
 - **After install:** add an all-users Start menu entry, then run `--install-service`. If that fails,
   show a warning (not with `/S`) and return its code.
 - **Uninstall:**

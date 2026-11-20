@@ -89,6 +89,21 @@ jobs:
           if (Select-String -Path $script.FullName -SimpleMatch 'distribution.json' -Quiet) {
             throw 'the fork must not ship an upstream distribution manifest'
           }
+          # The hooks wait until nothing uses the program file; the running-app check must follow
+          # each of them at once.
+          $text = Get-Content -LiteralPath $script.FullName -Raw
+          foreach ($hook in 'NSIS_HOOK_PREINSTALL', 'NSIS_HOOK_PREUNINSTALL') {
+            if ($text -notmatch "!insertmacro $hook\s*!endif\s*!insertmacro CheckIfAppIsRunning ") {
+              throw "the running-app check does not follow $hook at once"
+            }
+          }
+      # Uses the NSIS that the build downloaded. Hosted runners run steps as an elevated
+      # administrator; the test removes the debug privilege from its own token first, so that
+      # taskkill cannot end its slow stand-ins. In session 0 it skips the case where taskkill
+      # ends a tray.
+      - name: Check how the installer hooks close the trays
+        shell: pwsh
+        run: ./scripts/tests/test-windows-service-hooks.ps1
 
   frontend:
     name: Frontend

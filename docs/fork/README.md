@@ -65,7 +65,7 @@ Upstream workflows (release candidates, store and website publication) do not ap
 upstream CI runs only on pull requests to upstream. The fork's own checks are in
 `.github/workflows/fork-windows-service.yml`: on every push to a fork branch it lints and tests the
 workspace and the `machine-service` and `ui-demo` features on Windows, builds the per-machine
-installer, and checks the frontend. It only reads the repository and publishes nothing.
+installer, checks how its hooks close the trays, and checks the frontend. It only reads the repository and publishes nothing.
 
 Keep Actions enabled for the fork and disable the upstream workflows one by one, rather than deleting
 their files, so upstream merges stay conflict-free:

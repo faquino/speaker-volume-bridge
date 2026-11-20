@@ -162,13 +162,48 @@ waits.
 The NSIS hooks only do what has to happen around the file copy:
 
 - **Before the copy:** set the service to disabled and stop it, so a pending crash restart cannot
-  start it mid-copy. Close every account's tray with `taskkill`, because Restart Manager cannot
-  close processes in other sessions and would abort the install. End and delete the
-  `\oas-svc\console-localservice` test task, which would hold the owner lock.
+  start it mid-copy. End and delete the `\oas-svc\console-localservice` test task, which would hold
+  the owner lock. Close every account's tray with `taskkill`, because Restart Manager cannot close
+  processes in other sessions and would abort the install. Last, wait up to about 30 s until
+  Restart Manager has seen nothing use the program file for 2 s in a row (amended 2026-11-19 and
+  2026-11-20).
+  - **Why:** right after the hook, the installer asks Restart Manager what uses the program file.
+    If anything does, it offers to close it, and aborts with "Failed to kill" when it cannot. On
+    the target PC that happened twice, once with the hook that did not wait and once with a hook
+    that only waited for the trays. Both times the only program the installer tried to close was
+    Windows' Inventory and Compatibility Appraisal service (`InventorySvc`), which had the file
+    open, and it could not close it. The installer's check only counts, which Restart Manager does
+    not log, and Restart Manager then logs only what it tries to close; so the first time a tray
+    that was still exiting may also have been listed. After the first abort a retry a
+    minute later installed; after the second the computer was shut down, and the next install, the
+    next morning, went through. How long `InventorySvc` keeps the file is not known. With the wait,
+    two installs in a row on the target PC found another Windows service, the Program Compatibility
+    Assistant (`PcaSvc`), using the file right after `taskkill`; the hook waited about 2.5 s for it
+    each time, and neither install asked. A tray that is still exiting after `taskkill`, which does
+    not wait, would stop the install the same way.
+  - **How:** the hook asks the same question every 0.5 s, in a new Restart Manager session each
+    time, because a session keeps listing a program after it exits. Both times the installer's
+    check came less than about 1 s and 2 s after `taskkill` and found the file in use, so one free
+    answer right after `taskkill` proves little: the file has to stay free for 2 s. It asks about
+    every session, session 0 included, where `InventorySvc` runs. The wait comes last in the hook,
+    and the installer's own check follows it at once. When it has to wait, the installer's details
+    name the programs that use the file when the wait starts, when one comes back after the file
+    was free, and when the wait gives up, and say when the file became free.
+  - **Event log:** each round logs the start and end of its Restart Manager session (10000 and
+    10001). When the hook names programs and Restart Manager reports a reason it could not close
+    one of them, such as another account's tray in another session, it also logs "restart
+    required" (10005); its event data, not its message, names them. A program it expects to close,
+    as the installer expected `InventorySvc`, logs no 10005 even if closing it then fails. The
+    installer's own check is the last session, the one with any 10002.
+  - **Bound:** the wait counts rounds, not the clock: about 30 s plus Restart Manager's own time.
+    If Restart Manager cannot be asked four times in a row, the hook says so in the details and
+    stops waiting. After the wait the install carries on as before, and the installer's own check
+    asks or aborts.
+
 - **After the copy:** add an all-users Start menu entry, then run `--install-service`. If it fails,
   show a warning (not with `/S`) and return its code.
 - **Uninstall:** first only stop the service, so a cancelled uninstall starts it again. Close every
-  account's tray. After the files are gone, delete the service with `sc.exe` and the firewall rule
+  account's tray and wait as above. After the files are gone, delete the service with `sc.exe` and the firewall rule
   with `netsh.exe`, and remove `MachineSync`. Delete the `%ProgramData%` folder only when "Delete the
   application data" is ticked. An update only stops the service.
 - **An aborted install** makes the service automatic again and starts it.

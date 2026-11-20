@@ -18,20 +18,26 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     io,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tauri::{
     AppHandle, Emitter, Manager, Runtime,
     ipc::{Invoke, InvokeBody, InvokeError},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 /// `HKLM\SOFTWARE\<identifier>`, value `MachineSync` (DWORD, non-zero): set by
 /// whoever installs machine-wide synchronization, readable by every account.
 pub(super) const MACHINE_SYNC_VALUE: &str = "MachineSync";
 const RECONNECT: Duration = Duration::from_secs(2);
-/// Speaker requests can take several Sonos round trips (resolve, SOAP).
+/// Speaker requests can take several Sonos round trips (resolve, SOAP); the
+/// service gives up on a read sooner (`server::READ_DEADLINE`). Counted from
+/// the moment a request is handed over, so a queue that stopped moving also
+/// ends in time.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Commands whose result is the service's snapshot, to be mirrored here.
@@ -63,6 +69,11 @@ pub struct Client {
     /// Per account: kept in this account's own settings, never the machine's.
     start_at_login: AtomicBool,
     notifications_permitted: AtomicBool,
+    /// Woken when a request got no answer in time: the connection is started
+    /// over, since the service answers every request well within that time.
+    stalled: Notify,
+    /// Whether requests have been timing out, so a stall is logged once.
+    timing_out: AtomicBool,
 }
 
 struct Outgoing {
@@ -100,19 +111,37 @@ impl Client {
         let base_revision = (access(op) == Some(Access::Configure))
             .then(|| base_revision.unwrap_or_else(|| self.revision.load(Ordering::SeqCst)));
         let (reply, response) = oneshot::channel();
-        self.outgoing
-            .send(Outgoing {
-                op: op.to_owned(),
-                args,
-                base_revision,
-                reply,
-            })
-            .await
-            .map_err(|_| SERVICE_UNAVAILABLE.to_owned())?;
-        match tokio::time::timeout(REQUEST_TIMEOUT, response).await {
-            Ok(Ok(result)) => result,
-            _ => Err(SERVICE_UNAVAILABLE.into()),
+        let request = async {
+            self.outgoing
+                .send(Outgoing {
+                    op: op.to_owned(),
+                    args,
+                    base_revision,
+                    reply,
+                })
+                .await
+                .map_err(|_| SERVICE_UNAVAILABLE.to_owned())?;
+            response.await.map_err(|_| SERVICE_UNAVAILABLE.to_owned())?
+        };
+        if let Ok(result) = tokio::time::timeout(REQUEST_TIMEOUT, request).await {
+            // Only an answer from the service counts, not the failure this
+            // tray reports itself when the connection ends.
+            let answered = result.as_ref().err().map(String::as_str) != Some(SERVICE_UNAVAILABLE);
+            if answered && self.timing_out.swap(false, Ordering::SeqCst) {
+                tracing::info!("the service answers requests again");
+            }
+            return result;
         }
+        if self.timing_out.swap(true, Ordering::SeqCst) {
+            tracing::debug!(op, "a request to the service got no answer in time");
+        } else {
+            tracing::warn!(
+                op,
+                "a request to the service got no answer in time; connecting again"
+            );
+        }
+        self.stalled.notify_waiters();
+        Err(SERVICE_UNAVAILABLE.into())
     }
 }
 
@@ -137,6 +166,8 @@ pub fn start(app: &AppHandle) -> bool {
         revision: AtomicU64::new(0),
         start_at_login: AtomicBool::new(start_at_login),
         notifications_permitted: AtomicBool::new(false),
+        stalled: Notify::new(),
+        timing_out: AtomicBool::new(false),
     });
     tracing::info!("machine-wide synchronization owns the speaker; this tray is a client");
     disconnected(app);
@@ -208,69 +239,100 @@ async fn session<R: Runtime>(
     }
     let (mut reader, mut writer) = tokio::io::split(pipe);
     write_frame(&mut writer, &ClientMessage::Hello { protocol: PROTOCOL }).await?;
-    let (incoming_sender, mut incoming) = mpsc::channel::<ServerMessage>(64);
-    let reader = tokio::spawn(async move {
-        while let Ok(Some(message)) =
-            read_frame::<_, ServerMessage>(&mut reader, MAX_SERVER_FRAME).await
-        {
-            if incoming_sender.send(message).await.is_err() {
-                break;
-            }
-        }
-    });
     let client = app.state::<Client>();
-    let mut pending: HashMap<u64, oneshot::Sender<Result<Reply, String>>> = HashMap::new();
-    let mut next_id = 0_u64;
-    let result = loop {
-        let welcomed = client.connected.load(Ordering::SeqCst);
-        tokio::select! {
-            message = incoming.recv() => {
-                let Some(message) = message else { break Ok(()) };
-                match message {
-                    ServerMessage::Welcome { protocol, revision, snapshot, schedule } => {
-                        if protocol != PROTOCOL {
-                            break Err(io::Error::other("incompatible service"));
-                        }
-                        welcome(app, revision, snapshot, schedule);
+    let pending: Mutex<HashMap<u64, oneshot::Sender<Result<Reply, String>>>> = Mutex::default();
+    let (welcomed, mut welcome_seen) = watch::channel(false);
+    // Reading and writing run side by side: a request that waits for room in
+    // the pipe must never stop this tray from reading what the service sends,
+    // or each side ends up waiting for the other to read.
+    let incoming = async {
+        loop {
+            let Some(message) =
+                read_frame::<_, ServerMessage>(&mut reader, MAX_SERVER_FRAME).await?
+            else {
+                return Ok(());
+            };
+            match message {
+                ServerMessage::Welcome {
+                    protocol,
+                    revision,
+                    snapshot,
+                    schedule,
+                } => {
+                    if protocol != PROTOCOL {
+                        return Err(io::Error::other("incompatible service"));
                     }
-                    ServerMessage::Incompatible { protocol } => {
-                        tracing::warn!(protocol, "service speaks another protocol version");
-                        break Ok(());
-                    }
-                    ServerMessage::Response { id, ok, error, revision } => {
-                        if let Some(reply) = pending.remove(&id) {
-                            let _ = reply.send(error.map_or_else(
-                                || Ok(Reply { value: ok.unwrap_or(Value::Null), revision }),
-                                Err,
-                            ));
-                        }
-                    }
-                    ServerMessage::Event { name, payload } => relay(app, &name, payload),
-                    ServerMessage::Configuration { revision, configuration } => {
-                        apply_configuration(app, revision, configuration);
-                    }
-                    ServerMessage::Notify { title, body } => toast(app, title, body),
-                    ServerMessage::Stopping => break Ok(()),
+                    welcome(app, revision, snapshot, schedule);
+                    welcomed.send_replace(true);
                 }
-            }
-            request = requests.recv(), if welcomed => {
-                let Some(request) = request else { break Ok(()) };
-                next_id += 1;
-                let message = ClientMessage::Request {
-                    id: next_id,
-                    op: request.op,
-                    args: request.args,
-                    base_revision: request.base_revision,
-                };
-                pending.insert(next_id, request.reply);
-                if let Err(error) = write_frame(&mut writer, &message).await {
-                    break Err(error);
+                ServerMessage::Incompatible { protocol } => {
+                    tracing::warn!(protocol, "service speaks another protocol version");
+                    return Ok(());
                 }
+                ServerMessage::Response {
+                    id,
+                    ok,
+                    error,
+                    revision,
+                } => {
+                    let reply = pending
+                        .lock()
+                        .ok()
+                        .and_then(|mut pending| pending.remove(&id));
+                    if let Some(reply) = reply {
+                        let _ = reply.send(error.map_or_else(
+                            || {
+                                Ok(Reply {
+                                    value: ok.unwrap_or(Value::Null),
+                                    revision,
+                                })
+                            },
+                            Err,
+                        ));
+                    }
+                }
+                ServerMessage::Event { name, payload } => relay(app, &name, payload),
+                ServerMessage::Configuration {
+                    revision,
+                    configuration,
+                } => apply_configuration(app, revision, configuration),
+                ServerMessage::Notify { title, body } => toast(app, title, body),
+                ServerMessage::Stopping => return Ok(()),
             }
         }
     };
-    reader.abort();
-    for reply in pending.into_values() {
+    let outgoing = async {
+        // Requests wait for the state they act on.
+        if welcome_seen.wait_for(|welcomed| *welcomed).await.is_err() {
+            return Ok(());
+        }
+        let mut next_id = 0_u64;
+        while let Some(request) = requests.recv().await {
+            next_id += 1;
+            if let Ok(mut pending) = pending.lock() {
+                // Requests whose caller gave up wait for no answer.
+                pending.retain(|_, reply| !reply.is_closed());
+                pending.insert(next_id, request.reply);
+            }
+            let message = ClientMessage::Request {
+                id: next_id,
+                op: request.op,
+                args: request.args,
+                base_revision: request.base_revision,
+            };
+            write_frame(&mut writer, &message).await?;
+        }
+        Ok(())
+    };
+    let result = tokio::select! {
+        result = incoming => result,
+        result = outgoing => result,
+        () = client.stalled.notified() => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the service stopped answering",
+        )),
+    };
+    for reply in pending.into_inner().unwrap_or_default().into_values() {
         let _ = reply.send(Err(SERVICE_UNAVAILABLE.into()));
     }
     result
@@ -356,8 +418,12 @@ fn welcome<R: Runtime>(
     let _ = app.emit("speaker-settings-changed", ());
     crate::tray::refresh_speaker_controls(app);
     // Permission may have changed in Windows Settings since the last check.
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move { refresh_permission(&handle).await });
+    // Not in tests: asking registers this app for toasts in the account.
+    #[cfg(not(test))]
+    {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move { refresh_permission(&handle).await });
+    }
 }
 
 async fn refresh_permission<R: Runtime>(app: &AppHandle<R>) {
@@ -544,7 +610,11 @@ async fn forward(app: &AppHandle, op: &str, args: Value) -> Result<Value, String
     let client = app.state::<Client>();
     let reply = match client.request_with(op, args.clone(), None).await {
         Ok(reply) => reply,
-        Err(error) => return offline(app, op, error),
+        Err(error) => {
+            // The service's answers name no device or account.
+            tracing::debug!(op, %error, "a forwarded request failed");
+            return offline(app, op, error);
+        }
     };
     if op == "set_schedule_notifications" {
         let enabled = args
@@ -690,6 +760,9 @@ async fn save_configuration(app: &AppHandle, args: Value) -> Result<Value, Strin
 /// The settings form sends the schedule fields too; the service keeps its
 /// own, so they do not count as a change.
 fn machine_settings_differ(requested: &AppConfiguration, mirror: &AppConfiguration) -> bool {
+    // The speaker address counts as the service would save it (ADR 0905).
+    let mut requested = requested.clone();
+    crate::runtime::address::keep_learned(&mut requested, mirror);
     let requested = AppConfiguration {
         night_mode_schedule: mirror.night_mode_schedule.clone(),
         notify_night_mode_schedule_transitions: mirror.notify_night_mode_schedule_transitions,
@@ -827,5 +900,184 @@ mod tests {
         assert!(!machine_settings_differ(&requested, &mirror));
         requested.synchronize_mute = !mirror.synchronize_mute;
         assert!(machine_settings_differ(&requested, &mirror));
+    }
+
+    #[test]
+    fn an_address_found_before_the_speaker_moved_is_not_a_change() {
+        let mirror = AppConfiguration {
+            selected_sonos_id: Some("uuid:RINCON_A".into()),
+            last_known_sonos_address: Some("http://192.168.1.20:1400/xml".into()),
+            ..AppConfiguration::default()
+        };
+        // The window still holds the address its last search found. The
+        // service keeps the one it learned, so only the per-account setting
+        // changes here, and an account away from the screen may change it.
+        let requested = AppConfiguration {
+            last_known_sonos_address: Some("http://192.168.1.10:1400/xml".into()),
+            ..mirror.clone()
+        };
+        assert!(!machine_settings_differ(&requested, &mirror));
+        let other_speaker = AppConfiguration {
+            selected_sonos_id: Some("uuid:RINCON_B".into()),
+            ..requested
+        };
+        assert!(machine_settings_differ(&other_speaker, &mirror));
+    }
+
+    use crate::config::ConfigStore;
+    use tauri::test::MockRuntime;
+    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+
+    fn app_with_client() -> (tauri::App<MockRuntime>, mpsc::Receiver<Outgoing>) {
+        let app = tauri::test::mock_app();
+        let (_, guard) = tracing_appender::non_blocking(std::io::sink());
+        app.manage(AppState::new(
+            ConfigStore::new(std::env::temp_dir().join("unused-client-test-config.json")),
+            AppConfiguration::default(),
+            guard,
+        ));
+        let (outgoing, requests) = mpsc::channel(32);
+        app.manage(Client {
+            outgoing,
+            connected: AtomicBool::new(false),
+            revision: AtomicU64::new(0),
+            start_at_login: AtomicBool::new(false),
+            notifications_permitted: AtomicBool::new(false),
+            stalled: Notify::new(),
+            timing_out: AtomicBool::new(false),
+        });
+        (app, requests)
+    }
+
+    fn snapshot(sonos_volume: Option<u8>) -> UiSnapshot {
+        UiSnapshot {
+            runtime_generation: 0,
+            configuration: AppConfiguration::default(),
+            status: UiStatus::Synchronized,
+            sonos_name: None,
+            sonos_volume,
+            local_volume: sonos_volume,
+            muted: Some(false),
+        }
+    }
+
+    /// A stand-in service on a pipe of its own, with a session connected to
+    /// it and welcomed.
+    struct Service {
+        reader: tokio::io::ReadHalf<NamedPipeServer>,
+        writer: tokio::io::WriteHalf<NamedPipeServer>,
+        session: tokio::task::JoinHandle<io::Result<()>>,
+    }
+
+    async fn connected(
+        app: &tauri::App<MockRuntime>,
+        mut requests: mpsc::Receiver<Outgoing>,
+        test: &str,
+    ) -> Service {
+        let name = pipe_name(&format!("svb-client-test-{}-{test}", std::process::id()));
+        let server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .in_buffer_size(1024)
+            .out_buffer_size(1024)
+            .create(&name)
+            .unwrap();
+        let pipe = ClientOptions::new().open(&name).unwrap();
+        server.connect().await.unwrap();
+        let (mut reader, mut writer) = tokio::io::split(server);
+        let handle = app.handle().clone();
+        let session =
+            tokio::spawn(async move { session(&handle, "test", pipe, &mut requests).await });
+        assert!(matches!(
+            read_frame::<_, ClientMessage>(&mut reader, super::super::ipc::MAX_CLIENT_FRAME)
+                .await
+                .unwrap(),
+            Some(ClientMessage::Hello { .. })
+        ));
+        let welcome = ServerMessage::Welcome {
+            protocol: PROTOCOL,
+            revision: 1,
+            snapshot: snapshot(Some(20)),
+            schedule: ScheduleStatus::default(),
+        };
+        write_frame(&mut writer, &welcome).await.unwrap();
+        let client = app.state::<Client>();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !client.connected.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the session was never welcomed");
+        Service {
+            reader,
+            writer,
+            session,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_waiting_for_room_in_the_pipe_does_not_stop_the_mirror() {
+        let (app, requests) = app_with_client();
+        let mut service = connected(&app, requests, "blocked-write").await;
+        // The service is busy and reads nothing. The pipe takes the first
+        // large request into its write buffer; the second must wait for it.
+        let requests: Vec<_> = (0..2)
+            .map(|_| {
+                let handle = app.handle().clone();
+                tokio::spawn(async move {
+                    handle
+                        .state::<Client>()
+                        .request("diagnostics", json!({ "padding": "x".repeat(512 << 10) }))
+                        .await
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(requests.iter().all(|request| !request.is_finished()));
+
+        // What the service sends meanwhile still reaches the mirror.
+        let changed = ServerMessage::Event {
+            name: "runtime-status-changed".into(),
+            payload: serde_json::to_value(snapshot(Some(33))).unwrap(),
+        };
+        write_frame(&mut service.writer, &changed).await.unwrap();
+        let state = app.state::<AppState>();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state.snapshot.lock().unwrap().sonos_volume != Some(33) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the mirror stopped following the service");
+        drop(service.reader);
+        for request in requests {
+            request.abort();
+        }
+        service.session.abort();
+    }
+
+    #[tokio::test]
+    async fn a_request_without_an_answer_starts_the_connection_over() {
+        let (app, requests) = app_with_client();
+        let service = connected(&app, requests, "no-answer").await;
+        let client = app.state::<Client>();
+        // The service takes two requests and answers neither.
+        tokio::time::pause();
+        let (answer, later) = tokio::join!(client.request("diagnostics", json!({})), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            client.request("list_audio_outputs", json!({})).await
+        });
+        tokio::time::resume();
+        assert_eq!(answer.unwrap_err(), SERVICE_UNAVAILABLE);
+        // The later one fails when the connection ends. That is no answer
+        // from the service, so the stall is not reported as over.
+        assert_eq!(later.unwrap_err(), SERVICE_UNAVAILABLE);
+        assert!(client.timing_out.load(Ordering::SeqCst));
+        let ended = tokio::time::timeout(Duration::from_secs(5), service.session)
+            .await
+            .expect("the connection stayed open")
+            .unwrap();
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        drop(service.writer);
     }
 }

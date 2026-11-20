@@ -60,8 +60,9 @@ pub async fn dispatch(
         });
     }
     if level == Access::Act {
+        let changed = SettingsChanged(host);
         let result = run(host, op, args).await;
-        host.speaker_settings_changed();
+        drop(changed);
         return result.map(|value| Answer {
             value,
             revision: None,
@@ -71,8 +72,9 @@ pub async fn dispatch(
     if base_revision != Some(host.revision()) {
         return Err(STALE.into());
     }
+    let changed = SettingsChanged(host);
     let result = run(host, op, args).await;
-    host.speaker_settings_changed();
+    drop(changed);
     host.publish_configuration();
     let revision = host.revision();
     drop(writes);
@@ -80,6 +82,17 @@ pub async fn dispatch(
         value,
         revision: Some(revision),
     })
+}
+
+/// Marks the cached speaker reading stale once a request that may have
+/// changed the speaker ends, also when it is aborted part way, for example
+/// because its client disconnected (ADR 0905).
+struct SettingsChanged<'a>(&'a ServiceHost);
+
+impl Drop for SettingsChanged<'_> {
+    fn drop(&mut self) {
+        self.0.speaker_settings_changed();
+    }
 }
 
 fn arguments<T: DeserializeOwned>(args: Value) -> Result<T, String> {
@@ -382,6 +395,67 @@ mod tests {
         let saved = host.app_state().store.load_or_default().unwrap();
         assert!(!saved.synchronize_mute);
         assert!(!saved.start_at_login);
+        host.app_state().stop_runtime();
+    }
+
+    #[tokio::test]
+    async fn an_aborted_speaker_change_still_marks_the_reading_stale() {
+        let (_directory, host) = service();
+        let before = host.settings_generation();
+        // The change waits for the speaker gate, held here, and its client
+        // goes away meanwhile.
+        let gate = host.app_state().speaker_gate.lock().await;
+        let request = tokio::spawn({
+            let host = host.clone();
+            async move {
+                dispatch(
+                    &host,
+                    CONSOLE,
+                    "set_speaker_setting",
+                    serde_json::json!({ "setting": "statusLight", "enabled": false }),
+                    None,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        drop(gate);
+        assert!(host.settings_generation() > before);
+    }
+
+    #[tokio::test]
+    async fn a_save_keeps_the_address_the_service_learned() {
+        let (_directory, host) = service();
+        let form = crate::machine_service::tests::service_configuration();
+        // Since the form was drawn, the service found the speaker elsewhere.
+        let learned = Some("http://192.168.1.77:1400/xml/device_description.xml".to_owned());
+        host.app_state()
+            .configuration
+            .lock()
+            .unwrap()
+            .last_known_sonos_address
+            .clone_from(&learned);
+        let changed = AppConfiguration {
+            synchronize_mute: !form.synchronize_mute,
+            last_known_sonos_address: Some(
+                "http://192.168.1.10:1400/xml/device_description.xml".into(),
+            ),
+            ..form
+        };
+        dispatch(
+            &host,
+            CONSOLE,
+            "save_configuration",
+            serde_json::json!({ "configuration": changed }),
+            Some(host.revision()),
+        )
+        .await
+        .unwrap();
+        let saved = host.app_state().store.load_or_default().unwrap();
+        assert_eq!(saved.synchronize_mute, changed.synchronize_mute);
+        assert_eq!(saved.last_known_sonos_address, learned);
         host.app_state().stop_runtime();
     }
 

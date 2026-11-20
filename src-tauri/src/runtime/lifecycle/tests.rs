@@ -348,14 +348,17 @@ type Statuses = mpsc::UnboundedReceiver<(String, Instant)>;
 
 impl TestHost {
     fn new(configuration: AppConfiguration) -> (Self, Statuses) {
+        Self::with_store(
+            configuration,
+            ConfigStore::new(std::env::temp_dir().join("unused-lifecycle-test-config.json")),
+        )
+    }
+
+    fn with_store(configuration: AppConfiguration, store: ConfigStore) -> (Self, Statuses) {
         let (_, guard) = tracing_appender::non_blocking(std::io::sink());
         let (statuses, received) = mpsc::unbounded_channel();
         let host = Self(Arc::new(HostInner {
-            state: AppState::new(
-                ConfigStore::new(std::env::temp_dir().join("unused-lifecycle-test-config.json")),
-                configuration,
-                guard,
-            ),
+            state: AppState::new(store, configuration, guard),
             statuses,
             outputs: Mutex::default(),
         }));
@@ -658,4 +661,126 @@ async fn a_restart_releases_the_previous_generations_subscription() {
 
     host.app_state().stop_runtime();
     speaker.wait_for("UNSUBSCRIBE uuid:sub-2").await;
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn a_speaker_answering_from_this_computer_is_used_but_not_saved() {
+    use super::super::address;
+    // As a release build does: the loopback test speaker counts as an
+    // address of this computer, which another account could serve.
+    address::tests::checks_addresses();
+    let speaker = RecordingSpeaker::start(25).await;
+    let stale = abandoned_address().await;
+    let configuration = AppConfiguration {
+        last_known_sonos_address: Some(stale.clone()),
+        ..speaker.configuration()
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.json");
+    ConfigStore::new(path.clone()).save(&configuration).unwrap();
+    let (host, mut statuses) =
+        TestHost::with_store(configuration.clone(), ConfigStore::new(path.clone()));
+    address::tests::discovers(vec![url::Url::parse(&speaker.location).unwrap()]);
+    host.queue_audio(&ScriptedAudio::new(25));
+    let (stop, supervisor) = host.supervise(configuration);
+
+    next_status(&mut statuses, |status| status == "synchronized").await;
+    // A save would have been done by now.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stop.send(true).unwrap();
+    tokio::time::timeout(WAIT, supervisor)
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = ConfigStore::new(path).load_or_default().unwrap();
+    assert_eq!(stored.last_known_sonos_address, Some(stale.clone()));
+    assert_eq!(
+        host.app_state()
+            .configuration
+            .lock()
+            .unwrap()
+            .last_known_sonos_address,
+        Some(stale)
+    );
+}
+
+/// A speaker address nothing answers at any more.
+#[cfg(not(feature = "ui-demo"))]
+async fn abandoned_address() -> String {
+    let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    format!("http://{}/device.xml", gone.local_addr().unwrap())
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn a_speaker_found_at_a_new_address_is_saved_without_a_restart() {
+    use super::super::address;
+    let speaker = RecordingSpeaker::start(25).await;
+    let configuration = AppConfiguration {
+        last_known_sonos_address: Some(abandoned_address().await),
+        ..speaker.configuration()
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.json");
+    let store = ConfigStore::new(path.clone());
+    store.save(&configuration).unwrap();
+    let (host, mut statuses) = TestHost::with_store(configuration.clone(), ConfigStore::new(path));
+    let generation = host.app_state().snapshot.lock().unwrap().runtime_generation;
+    // As after the router gave the speaker a new address.
+    address::tests::discovers(vec![url::Url::parse(&speaker.location).unwrap()]);
+    let first = ScriptedAudio::new(25);
+    host.queue_audio(&first);
+    host.queue_audio(&ScriptedAudio::new(25));
+    let (stop, supervisor) = host.supervise(configuration);
+
+    next_status(&mut statuses, |status| status == "synchronized").await;
+    let saved = Some(speaker.location.clone());
+    tokio::time::timeout(WAIT, async {
+        while store.load_or_default().unwrap().last_known_sonos_address != saved {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the new address was never saved");
+    let state = host.app_state();
+    assert_eq!(
+        state.configuration.lock().unwrap().last_known_sonos_address,
+        saved
+    );
+    assert_eq!(
+        state
+            .snapshot
+            .lock()
+            .unwrap()
+            .configuration
+            .last_known_sonos_address,
+        saved
+    );
+
+    // The same generation's next session goes straight to the saved address:
+    // discovery finds nothing now.
+    address::tests::discovers(Vec::new());
+    first.unplug();
+    timed_retry(&mut statuses).await;
+    next_status(&mut statuses, |status| status == "synchronized").await;
+    stop.send(true).unwrap();
+    tokio::time::timeout(WAIT, supervisor)
+        .await
+        .unwrap()
+        .unwrap();
+    // Saving the address restarted nothing.
+    assert_eq!(
+        state.snapshot.lock().unwrap().runtime_generation,
+        generation
+    );
+    assert_eq!(
+        state
+            .snapshot
+            .lock()
+            .unwrap()
+            .configuration
+            .selected_sonos_id,
+        Some(SPEAKER_ID.into())
+    );
 }

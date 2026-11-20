@@ -1,5 +1,32 @@
 # Hardware verification matrix
 
+## Saved speaker address, settings refresh and pipe flow (fork, ADR 0905)
+
+| Check | Automated coverage | Manual reproduction | Result |
+| --- | --- | --- | --- |
+| The service saves a speaker address found by discovery, and both accounts' settings windows fill in and keep mirroring the service | `runtime::lifecycle` test against a loopback speaker: a session that finds the speaker by discovery saves its address without a restart, and the next session of the generation connects with discovery finding nothing. A lifecycle test with the release address check on: a speaker answering from this computer is used but its address is not saved. `runtime::address` tests: a save keeps the learned address of the same speaker, and never stores an address of this computer or a link-local one. A restarted service continues above the earlier revisions, and the tray does not count an old address in a window as a change. `machine_service` tests: change notices faster than a reading do not queue readings; an aborted speaker change still marks the reading stale; a save keeps the address the service learned; the tray keeps reading while a request waits for room in the pipe, and starts the connection over when a request gets no answer; the service disconnects a tray that stops reading, answers requests beyond the limit at once, and gives up a read after 25 s. Browser tests with slow device reads and frequent notices: the window fills in, a speaker change shows up, and a refresh never draws older settings than shown. Fork CI runs the browser tests. Not covered in CI: real discovery and a real address change, the installed service with two trays, hours of use. | Install over the previous per-machine install with both trays open. Store an address the speaker does not answer at, with the service stopped, and start it: within seconds the stored address answers again, and the log has one saved address. Stop and start the service: it connects without discovery. Open the settings window in both accounts and leave both open for at least 30 minutes: lists, speaker settings and volumes stay filled and keep following the keys. Change a speaker setting in one account and see it in the other. Use the computer for a day or two with both trays. | Passed 2026-11-17 to 2026-11-19 on the target PC: Windows 11, USB optical output, a real Sonos speaker, two accounts. The install over the top asked only for approval as an app from an unknown publisher and had the service running the new build at once; as before, it closed the other account's tray, which connected when opened again. The stored address answered before the install, because it had been corrected by hand. In three runs with an address the speaker did not answer at, the service synchronized 4.1 s after it started and saved the address it found, once per run, and the stored address answered again; the trays reconnected about 2 s after each start, and the speaker followed the keys right away. Service starts with the saved address synchronized within 50 ms, and stops released the subscription in 0.11 to 0.25 s. Both accounts' settings windows showed the selected speaker and output, the speaker count and the input format, and their speaker controls responded. With both windows open for about an hour, sleeps included, the volumes kept following the keys in both directions. A Loudness change in either account showed in the other. When the service stopped, both trays showed it unavailable and reconnected after the start, and the windows filled in again without a click. Over 1.8 days of use the lists never emptied and the volumes never froze, and no log had a request timeout, a busy answer, a read given up or a tray disconnected for not reading. Three computer starts synchronized 32.2 to 32.3 s after the start, 2.0 s after the last failed attempt. Not exercised: a real address change by the router (only stored by hand), and the pipe limits in the field (none was reached). |
+
+Observed, not caused by this change:
+- Three times in one evening, when audio started after about 15 minutes of silence, the speaker set
+  its own volume to 0 for about 2 s and then rose back to its previous level within about 0.6 s. In
+  two-way mode the output followed, so the Windows mixer dipped to 0 and came back. A screen
+  recording shows why the speaker moved first:
+  - The speaker volume, the output volume and the mixer change in the same frame, at the drop and at
+    each step back up (0, 1, 11, 20, 22 on the speaker).
+  - A key press in the same recording shows the output leading the speaker by about 0.6 s, the order
+    a change from Windows takes.
+  - Audio played without a gap, and the log shows no session restart or status change.
+  The likely trigger is the speaker's TV Autoplay. Sonos staff say it re-arms after about 13 minutes
+  of silence, and a Sonos ramp type that resets the volume to 0 and then rises quickly is documented
+  by third parties. No Sonos document confirms the link. In two-way mode the app applies every
+  speaker volume it reads, whatever the value.
+  The tester then watched the speaker input format. When playback stops it turns from PCM 2.0 to
+  PCM 2.0 no audio at once, and to No input about 10 minutes later. The dip happens when audio
+  starts again after No input. The speaker's own fade-in is audible but not bothersome, so the
+  tester chose to leave this as it is: the app does not hold back a speaker volume of 0.
+- The Diagnostics input format is read again only when the settings window gains focus or changes
+  page, so it kept showing no input while audio played.
+
 ## Faster reconnects and subscription release, 2026-11-09 to 2026-11-16 (fork, ADR 0904)
 
 | Check | Automated coverage | Manual reproduction | Result |
@@ -14,7 +41,8 @@ Observed, not caused by this change:
 - From the same day on, the speaker had a new network address from the router, which the tester
   confirmed in the Sonos app. Each connection first waited for the stored address and then found
   the speaker by discovery, about 5 s later: starts then synchronized 7.1 s after the last failed
-  attempt instead of 2 s. The service never stores a rediscovered address (ADR 0904).
+  attempt instead of 2 s. The service never stores a rediscovered address (ADR 0904); ADR 0905
+  changes that.
 - That day the speaker was also unreachable for about two minutes, around when its address
   changed, and the service reconnected by itself.
 - With the slower speaker reads, the second account's settings window stayed incomplete. The output

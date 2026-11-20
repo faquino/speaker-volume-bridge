@@ -2,7 +2,7 @@
 
 Fork-only. This is the checklist for merging upstream
 [MiguelTVMS/speaker-volume-bridge](https://github.com/MiguelTVMS/speaker-volume-bridge) `develop`
-into the fork's `develop`. It was checked against the code on 2026-11-09.
+into the fork's `develop`. It was checked against the code on 2026-11-16.
 
 Fork code lives in new files where possible. Upstream-owned files carry small hooks. Each fork ADR
 lists its hooks in the last bullet of its Consequences. This page groups those hooks by file and
@@ -60,7 +60,7 @@ git merge --no-ff upstream/develop
 
 ## 3. Upstream files the fork changes
 
-This is the output of `git diff --diff-filter=M --name-only upstream/develop...HEAD` on 2026-11-09.
+This is the output of `git diff --diff-filter=M --name-only upstream/develop...HEAD` on 2026-11-16.
 
 ### Shell (`src-tauri/src`)
 
@@ -91,6 +91,18 @@ This is the output of `git diff --diff-filter=M --name-only upstream/develop...H
       `trace.in_loop` at the top of each event loop pass;
     - `lifecycle::attach_audio` in place of `create_audio`. Outside tests it only calls
       `create_audio`; a test host uses it to replace the output.
+  - Fork, address hooks from `src-tauri/src/runtime/address.rs`
+    ([ADR 0905](../decisions/0905-speaker-address-and-pipe-flow.md)):
+    - `pub(crate) mod address;`;
+    - in `run_session`, `address::with_saved` before resolving the speaker and
+      `address::remember` after it;
+    - `resolve_located` holds what `resolve_device` did and returns the `DiscoveredDevice`;
+      `resolve_device` maps it to the device;
+    - `resolve_network_device` returns the `DiscoveredDevice` and discovers through
+      `address::discover`.
+  - Check: if upstream changes how the speaker is resolved, the session still learns the address
+    the speaker answered at and passes it to `address::remember`. The test
+    `a_speaker_found_at_a_new_address_is_saved_without_a_restart` must pass.
   - Check: new code in these functions calls the `SyncHost` methods, not `AppHandle`, `Manager`
     or `tray::`. The compiler flags most of it. If upstream restructures either loop, keep the
     release before the next attempt or return, every SUBSCRIBE going through `trace.subscribe`,
@@ -135,6 +147,13 @@ This is the output of `git diff --diff-filter=M --name-only upstream/develop...H
     builds itself (`enable_night_schedule`, `set_speaker_setting`). `reset_configuration` has its
     own service version in `dispatch.rs`, which keeps the speaker and the fixed output; mirror
     upstream changes to `reset_configuration` there.
+  - Fork ([ADR 0905](../decisions/0905-speaker-address-and-pipe-flow.md)):
+    `save_configuration_on` calls `runtime::address::keep_learned` after it copies the Night Mode
+    fields, so a save keeps the speaker address the runtime learned.
+  - Check: if upstream reworks `save_configuration_on`, the call stays after the configuration is
+    built from the form and before it is persisted. The tests
+    `a_save_keeps_the_learned_address_of_the_same_speaker` and
+    `a_save_keeps_the_address_the_service_learned` must pass.
 - `logging.rs`
   - Fork: the appender comes from `tracing_appender::rolling::Builder`, so an unopenable log file is
     an error, not a panic. `max_log_files` keeps the newest 14 daily files. Two tests. The service
@@ -154,8 +173,11 @@ This is the output of `git diff --diff-filter=M --name-only upstream/develop...H
   - Fork: the `machine-service` feature (`dep:windows-service`, `tokio/signal` and the `windows`
     features `Win32_System_Console`, `Win32_Security`, `Win32_Security_Authorization` and
     `Win32_System_Pipes`); the optional `windows-service = "0.8.1"`; `Win32_System_RemoteDesktop`
-    and `Win32_System_Threading` in the always-on `windows` features, added for the session gate.
-  - Check: re-add the two always-on features if upstream rewrites that line. `windows` and
+    and `Win32_System_Threading` in the always-on `windows` features, added for the session gate;
+    `if-addrs = "0.15"`, the version `crates/sonos` uses, for the list of this computer's addresses
+    ([ADR 0905](../decisions/0905-speaker-address-and-pipe-flow.md)).
+  - Check: re-add the two always-on features if upstream rewrites that line. If upstream moves
+    `crates/sonos` to another `if-addrs` version, move this one with it. `windows` and
     `windows-core` stay on the same 0.62.x version: the root `Cargo.toml` requires both as
     `"0.62.2"`, and `src-tauri/Cargo.toml` requires `windows-core = "0.62.2"`. `windows-service`
     0.8.1 uses `windows-sys` 0.61.2, not the `windows` crate, so that rule does not apply to it. The
@@ -212,12 +234,29 @@ This is the output of `git diff --diff-filter=M --name-only upstream/develop...H
     add it to the `busy` check in `refreshConfiguration`. A new `save_configuration` call sends
     `baseRevision` too. Without it, the tray uses its own latest revision and cannot detect a stale
     form. Run the Playwright suite when this file conflicted.
+  - Fork ([ADR 0905](../decisions/0905-speaker-address-and-pipe-flow.md)): `schedulePushRefresh`
+    does not raise `editRevision`; `refreshSpeakerSettings` runs one reading at a time and applies
+    it with `canApplySpeakerReading`; `refreshAllSettings` numbers its speaker reading with
+    `speakerReadRequest` and draws `newerConfiguration(next, snapshot)`.
+  - Check: a new path that reads the speaker settings numbers its reading and applies it the same
+    way. A new `editRevision++` belongs to user edits and writes only, never to notices. A new path
+    that draws a snapshot read before an await keeps the newer configuration the same way. The
+    Playwright tests in `settings-refresh.spec.ts` must pass.
+- `refresh-state.ts` and `refresh-state.test.mjs`
+  - Fork: `canApplySpeakerReading`, `newerConfiguration` and their tests.
+- `demo-backend.ts` and `preview.ts`
+  - Fork: the `readDelay` option, which makes each device read of the browser preview slow; the
+    `revisions` option, which gives the preview's settings a revision and refuses a save against an
+    older one; and the `preview_change_elsewhere` command, which makes a change from elsewhere.
+  - Check: the preview's reads of the snapshot return `shown()`, and every command that changes the
+    configuration and returns the snapshot returns `changed()`, also commands that upstream adds.
 
 ### Docs
 
 - `docs/architecture.md`, `docs/how-it-works.md`, `docs/state-machine.md` and `docs/development.md`
   - Fork: paragraphs on `SyncHost`, the machine service, the session gate, subscription release and
-    reconnect delays, log retention, and the snap-back fix.
+    reconnect delays, log retention, the snap-back fix, and the saved speaker address and the
+    settings-window refresh (ADR 0905, in `architecture.md` and `how-it-works.md`).
   - Check: each fork paragraph stays next to the upstream text it qualifies. If upstream rewrites
     that text, rewrite the fork paragraph against the new text.
 - `docs/decisions/0024-volume-gesture-settling.md`
@@ -325,7 +364,12 @@ pnpm --dir ui run format
 pnpm --dir ui run lint
 pnpm --dir ui test
 pnpm --dir ui run build
+pnpm --dir ui exec playwright install chromium   # once
+pnpm --dir ui run test:ui
 ```
+
+The workflow runs the browser tests on Linux. On Windows, a few layout tests fail with fonts that
+differ from Linux; compare with a run on `develop` before reading a failure as a regression.
 
 Upstream's pull request checks (`.github/workflows/ci.yml` and `pr.yml`) run clippy on Linux and
 macOS, not on Windows. Windows clippy can therefore fail in upstream's Windows-only code after a
@@ -356,12 +400,8 @@ Select-String -Path $nsi -SimpleMatch 'distribution.json' -Quiet                
 Also build the per-user installer (`./scripts/fork/build-windows.ps1 --debug`) when the merge
 changed bundle settings.
 
-When `ui/src/main.ts` or other settings UI conflicted, run the Playwright suite:
-
-```sh
-pnpm --dir ui exec playwright install chromium   # once
-pnpm --dir ui run test:ui
-```
+The Playwright suite in the list above matters most when `ui/src/main.ts` or other settings UI
+changed in the merge, with or without a conflict.
 
 Test on the target PC when the merge changed the runtime, Night Mode, the installer, the Windows
 audio adapter or Sonos subscriptions:

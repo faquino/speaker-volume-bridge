@@ -26,9 +26,11 @@ This page covers:
    the USB output is unplugged (spike results G4 and G7 in `session0-spike.md`). If the fixed output
    is unplugged at startup, a warning is logged and synchronization retries until it returns.
 3. It logs to `%ProgramData%\<identifier>\logs\speaker-volume-bridge.log.<date>` and keeps the
-   newest 14 daily files. Its own lines record status transitions only and never include the
-   configuration, device ids or speaker ids. The runtime's reconnect warnings, shared with the
-   desktop app, quote the failed request, which includes the speaker's address.
+   newest 14 daily files. Its own lines record status transitions and the pipe and speaker-address
+   events of ADR 0905, with known request names only. Tray connections are logged at debug level
+   only; each tray logs its own. They never include the configuration, device ids, speaker ids or
+   text a tray sent. The runtime's reconnect warnings,
+   shared with the desktop app, quote the failed request, which includes the speaker's address.
 4. It takes `%ProgramData%\<identifier>\private\owner.lock` exclusively. A second `--console`, or an
    import while one runs, exits with code 4. Windows releases the lock when the process ends, even
    after a crash.
@@ -82,6 +84,16 @@ The pipe:
   process; the service manager reports its process id to every account. Without the service (a
   `--console` scheduled task), the server must run in session 0 and its pipe must belong to a
   service account or the administrators. An interactive `--console` serves only debug clients.
+- **Flow** ([ADR 0905](../decisions/0905-speaker-address-and-pipe-flow.md)):
+  - A tray reads what the service sends while it writes its own requests.
+  - At most 8 requests per tray run at once. Each further one is answered at once as busy.
+  - A read still running after 25 s is given up and answered as too slow.
+  - A tray that has read nothing for 10 s is disconnected and connects again.
+  - A request without an answer after 30 s makes the tray connect again. The log then has "a request
+    to the service got no answer in time" in the tray's log, or "a tray client stopped reading",
+    "too many requests running" or "a read took too long" in the service's.
+- **Speaker address:** when the service finds the speaker at a new address, it saves it and logs
+  "saved the speaker's new network address", without the address.
 
 What a client may do:
 - Read status, settings, diagnostics, outputs and speakers, from any account.

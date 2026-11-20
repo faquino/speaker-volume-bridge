@@ -21,7 +21,7 @@ import { diagnosticsDisclosureState } from './diagnostics';
 import { desktopPlatform } from './platform';
 import { settingCaption } from './setting-caption';
 import { sizeSelectedControls } from './select-sizing';
-import { canApplyRefresh } from './refresh-state';
+import { canApplyRefresh, canApplySpeakerReading, newerConfiguration } from './refresh-state';
 import {
   adjacentPage,
   settingsPages,
@@ -169,6 +169,11 @@ let saveRevision = 0;
 let statusPoll: number | undefined;
 let diagnosticDetailsVisible = false;
 let speakerReadRequest = 0;
+// The newest speaker reading shown, and whether a notice-driven reading runs
+// (and another is due after it).
+let appliedSpeakerRead = 0;
+let speakerReadRunning = false;
+let speakerReadAgain = false;
 let pushRefreshTimeout: number | undefined;
 let lastFallbackRefresh = 0;
 let refreshRequest = 0;
@@ -701,34 +706,50 @@ async function discoverSonos(): Promise<void> {
 
 async function refreshSpeakerSettings(): Promise<void> {
   if (!snapshot || sliders.active || pendingWrites > 0 || saveTimeout !== undefined) return;
-  const request = ++speakerReadRequest;
-  const revision = editRevision;
-  const speaker = await invoke<SpeakerSettings>('get_speaker_settings').catch(() => ({
-    loudness: null,
-    nightSound: null,
-    speechEnhancement: null,
-    statusLight: null,
-    treble: null,
-    bass: null,
-  }));
-  if (
-    !canApplyRefresh(
-      request,
-      speakerReadRequest,
-      revision,
-      editRevision,
-      sliders.active || pendingWrites > 0 || saveTimeout !== undefined,
-    )
-  )
+  // One reading at a time; notices during it ask for one more afterwards.
+  if (speakerReadRunning) {
+    speakerReadAgain = true;
     return;
-  speakerSettings = speaker;
-  applySpeakerControls(app, speakerSettings, document.activeElement);
-  app.querySelectorAll<HTMLInputElement>('input[type="range"]').forEach(updateRangeFill);
-  refreshScheduleView();
+  }
+  speakerReadRunning = true;
+  try {
+    const request = ++speakerReadRequest;
+    const revision = editRevision;
+    const speaker = await invoke<SpeakerSettings>('get_speaker_settings').catch(() => ({
+      loudness: null,
+      nightSound: null,
+      speechEnhancement: null,
+      statusLight: null,
+      treble: null,
+      bass: null,
+    }));
+    if (
+      !canApplySpeakerReading(
+        request,
+        appliedSpeakerRead,
+        revision,
+        editRevision,
+        sliders.active || pendingWrites > 0 || saveTimeout !== undefined,
+      )
+    )
+      return;
+    appliedSpeakerRead = request;
+    speakerSettings = speaker;
+    applySpeakerControls(app, speakerSettings, document.activeElement);
+    app.querySelectorAll<HTMLInputElement>('input[type="range"]').forEach(updateRangeFill);
+    refreshScheduleView();
+  } finally {
+    speakerReadRunning = false;
+    if (speakerReadAgain) {
+      speakerReadAgain = false;
+      void refreshSpeakerSettings();
+    }
+  }
 }
 
+// A speaker change notice asks for a new reading. It is not an edit, so it
+// does not discard refreshes already under way (see canApplySpeakerReading).
 function schedulePushRefresh(): void {
-  editRevision++;
   if (pushRefreshTimeout !== undefined) window.clearTimeout(pushRefreshTimeout);
   pushRefreshTimeout = window.setTimeout(() => {
     pushRefreshTimeout = undefined;
@@ -1102,6 +1123,7 @@ async function refreshAllSettings(): Promise<void> {
   refreshRunning = true;
   const request = ++refreshRequest;
   const revision = editRevision;
+  const speakerRead = ++speakerReadRequest;
   try {
     const [next, speaker, outputs, discovered, diagnostics, hour12, locale, nextUpdateStatus] =
       await Promise.all([
@@ -1129,14 +1151,17 @@ async function refreshAllSettings(): Promise<void> {
     setSystemHour12(hour12);
     if (nextUpdateStatus && (nextUpdateStatus.generation ?? 0) >= (updateStatus.generation ?? 0))
       updateStatus = nextUpdateStatus;
-    speakerSettings = speaker;
+    if (speakerRead > appliedSpeakerRead) {
+      appliedSpeakerRead = speakerRead;
+      speakerSettings = speaker;
+    }
     if (outputs) audioOutputs = outputs;
     if (discovered) {
       discoveredSonos = discovered;
       discoveryStatus = `Found ${discovered.length} speaker${discovered.length === 1 ? '' : 's'}`;
     }
     render({
-      ...next,
+      ...newerConfiguration(next, snapshot),
       status: snapshot.status,
       sonosName: snapshot.sonosName,
       sonosVolume: snapshot.sonosVolume,

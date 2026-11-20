@@ -8,6 +8,13 @@ export function createDemoBackend(
     edition?: string;
     policyFailure?: boolean;
     policyDelay?: number;
+    /** Fork: how long each device read takes, in ms, as with a slow speaker. */
+    readDelay?: number;
+    /**
+     * Fork: settings carry a revision, as from the machine service. A save
+     * against an older one is refused; `preview_change_elsewhere` makes one.
+     */
+    revisions?: boolean;
   } = {},
 ) {
   const snapshot = {
@@ -45,6 +52,14 @@ export function createDemoBackend(
     speechEnhancement: false,
     treble: 0,
     bass: 0,
+  };
+  let revision = 1;
+  const shown = () =>
+    options.revisions ? { ...snapshot, configurationRevision: revision } : snapshot;
+  // Every write that returns the snapshot raises the revision, as the service does.
+  const changed = () => {
+    revision += 1;
+    return shown();
   };
   const initialSnapshot = structuredClone(snapshot);
   const initialSpeakerSettings = structuredClone(speakerSettings);
@@ -110,23 +125,23 @@ export function createDemoBackend(
           snapshot.configuration.nightModeSchedule.blocks[(now.getDay() + 6) % 7][
             now.getHours() * 2 + Math.floor(now.getMinutes() / 30)
           ];
-        return snapshot;
+        return changed();
       }
       case 'enable_night_schedule':
         snapshot.configuration.nightModeSchedule.enabled = (
           payload as { enabled: boolean }
         ).enabled;
-        return snapshot;
+        return changed();
       case 'set_schedule_notifications':
         snapshot.configuration.notifyNightModeScheduleTransitions = (
           payload as { mode: string }
         ).mode;
-        return snapshot;
+        return changed();
       case 'set_disable_loudness_during_night_schedule':
         snapshot.configuration.disableLoudnessDuringNightSchedule = (
           payload as { enabled: boolean }
         ).enabled;
-        return snapshot;
+        return changed();
       case 'get_system_hour12':
         return options.hour12 ?? null;
       case 'get_system_locale':
@@ -162,13 +177,19 @@ export function createDemoBackend(
       case 'open_project_repository':
         return;
       case 'get_snapshot':
-        return snapshot;
+        return shown();
       case 'save_configuration':
+        if (options.revisions && (payload as { baseRevision?: number }).baseRevision !== revision)
+          throw new Error('Settings were changed from another account. Review them and try again.');
         Object.assign(snapshot.configuration, (payload as { configuration: object }).configuration);
         snapshot.status = snapshot.configuration.selectedSonosId
           ? 'synchronized'
           : 'configuration_required';
-        return snapshot;
+        return changed();
+      case 'preview_change_elsewhere':
+        snapshot.configuration.muteSpeakerAtZeroVolume =
+          !snapshot.configuration.muteSpeakerAtZeroVolume;
+        return changed();
       case 'discover_sonos':
         return [{ id: 'sample-speaker', friendlyName: 'Living Room', location: '' }];
       case 'list_audio_outputs':
@@ -199,7 +220,7 @@ export function createDemoBackend(
       case 'reset_configuration':
         Object.assign(snapshot, structuredClone(initialSnapshot));
         Object.assign(speakerSettings, initialSpeakerSettings);
-        return snapshot;
+        return changed();
       case 'test_volume':
         snapshot.localVolume = Math.min(snapshot.configuration.maximumSonosVolume, 30);
         snapshot.sonosVolume = snapshot.localVolume;
@@ -210,8 +231,18 @@ export function createDemoBackend(
         throw new Error(`Unexpected preview command: ${command}`);
     }
   };
+  const deviceReads = [
+    'get_speaker_settings',
+    'list_audio_outputs',
+    'discover_sonos',
+    'diagnostics',
+  ];
   return (command: string, payload?: Record<string, unknown>): unknown => {
-    const result = dispatch(command, structuredClone(payload));
+    let result = dispatch(command, structuredClone(payload));
+    if (options.readDelay && deviceReads.includes(command)) {
+      const value = result;
+      result = new Promise((resolve) => setTimeout(() => resolve(value), options.readDelay));
+    }
     return result instanceof Promise
       ? result.then((value: unknown) => structuredClone(value))
       : structuredClone(result);

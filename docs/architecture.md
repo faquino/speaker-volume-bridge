@@ -115,6 +115,10 @@ after the session ends, and decides each reconnect wait from the generation's
 age and the last session's length (`src-tauri/src/runtime/lifecycle.rs`). See
 [ADR 0904](decisions/0904-reconnect-and-subscription-release.md).
 
+A session that finds the selected speaker at a new address saves that address, without starting a
+new generation (`src-tauri/src/runtime/address.rs`). Later connections and speaker reads then go
+straight to it. See [ADR 0905](decisions/0905-speaker-address-and-pipe-flow.md).
+
 ## State and direction behavior
 
 There are three related layers of state:

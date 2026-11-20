@@ -59,6 +59,14 @@ On Ubuntu, a missing `pactl` command or unavailable PulseAudio-compatible servic
 
 The fix handles repeated callbacks; it does not change the selected mapping or turn off two-way synchronization.
 
+## If the computer volume dips to 0 when audio starts
+
+On a Sonos speaker with a TV input, audio that starts after a long silence can make the speaker set its own volume to 0 for about two seconds and then fade back up. This was seen with a Sonos Ray on its optical input. In two-way mode the computer volume follows the speaker, so the operating system's volume briefly shows 0 and rises with it. The fade-in comes from the speaker; the app only mirrors it.
+
+- **Speaker input format** on the **Diagnostics** page shows the speaker's view of the input. With stereo audio from a computer, it turns from *PCM 2.0* to *PCM 2.0 no audio* as soon as audio stops, and to *No input* about 10 minutes later. The dip happens when audio starts again after *No input*.
+- To keep the computer volume steady, turn off **Two-way synchronization**. Changes made in the Sonos app then no longer reach the computer.
+- The speaker's TV Autoplay setting in the Sonos app is the likely trigger, but this is not confirmed. Turning it off may avoid the fade-in; the speaker then no longer switches to the TV input on its own.
+
 ## If a Speaker control is gray
 
 Check whether the label says **Not supported by this speaker** or **Temporarily unavailable**. Reconnect the speaker and use **Refresh speaker settings**. Temporary failures can recover; a gray control alone does not prove the feature is unsupported.

@@ -174,7 +174,8 @@ The NSIS hooks (`service-hooks.nsh`) only do what has to happen around the file 
     which asks the same right after, can find a tray that is still exiting, or another program
     that has the file open, and stop with "Failed to kill". On the target PC the program it could
     not close was Windows' inventory service (`InventorySvc`), twice. When the hook waits, the
-    installer's details name what uses the file and say when it became free.
+    installer's details name what uses the file and say when it became free; there they have also
+    named the Program Compatibility Assistant service (`PcaSvc`), which let go after about 2.5 s.
     `scripts/tests/test-windows-service-hooks.ps1` checks the wait.
 - **After install:** add an all-users Start menu entry, then run `--install-service`. If that fails,
   show a warning (not with `/S`) and return its code.

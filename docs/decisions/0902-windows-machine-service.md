@@ -176,8 +176,11 @@ The NSIS hooks only do what has to happen around the file copy:
     not log, and Restart Manager then logs only what it tries to close; so the first time a tray
     that was still exiting may also have been listed. After the first abort a retry a
     minute later installed; after the second the computer was shut down, and the next install, the
-    next morning, went through. How long `InventorySvc` keeps the file is not known. A tray that is
-    still exiting after `taskkill`, which does not wait, would stop the install the same way.
+    next morning, went through. How long `InventorySvc` keeps the file is not known. With the wait,
+    two installs in a row on the target PC found another Windows service, the Program Compatibility
+    Assistant (`PcaSvc`), using the file right after `taskkill`; the hook waited about 2.5 s for it
+    each time, and neither install asked. A tray that is still exiting after `taskkill`, which does
+    not wait, would stop the install the same way.
   - **How:** the hook asks the same question every 0.5 s, in a new Restart Manager session each
     time, because a session keeps listing a program after it exits. Both times the installer's
     check came less than about 1 s and 2 s after `taskkill` and found the file in use, so one free

@@ -54,3 +54,5 @@ collide with upstream records.
 - [0905-speaker-address-and-pipe-flow](0905-speaker-address-and-pipe-flow.md)
 
 - [0906-live-diagnostics-input-format](0906-live-diagnostics-input-format.md)
+
+- [0907-session-speaker-identity-and-callback](0907-session-speaker-identity-and-callback.md)

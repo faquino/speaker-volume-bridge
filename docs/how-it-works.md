@@ -116,6 +116,13 @@ and then for discovery. In the settings window, a speaker change notice no longe
 refresh that is under way; each speaker reading is shown unless a later one already was. See
 [ADR 0905](decisions/0905-speaker-address-and-pipe-flow.md).
 
+A running session also asks the speaker's address who answers there: once a minute, after the
+computer was away, and whenever a read shows a changed volume or mute, before that read is used. If
+another device answers, or this computer no longer has the address the speaker's events are sent
+to, the session ends and the speaker is found again by its UDN. A renewal the speaker refuses is
+followed by a check and a new subscription as soon as no key gesture is in progress. See
+[ADR 0907](decisions/0907-session-speaker-identity-and-callback.md).
+
 ## Write suppression
 
 Both Sonos and local adapters mark callback origin:

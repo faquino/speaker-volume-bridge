@@ -55,7 +55,7 @@ Toolchain requirements are those of upstream (`CLAUDE.md`, `docs/development.md`
 The `machine-service` feature (Windows only) moves synchronization out of the per-account tray into
 one Windows service, installed per machine by `./scripts/fork/build-windows-service.ps1`. Each
 account's tray is a client of the service. See [windows-machine-service.md](windows-machine-service.md),
-and ADRs 0902 to 0905 in [`docs/decisions`](../decisions/README.md).
+and ADRs 0902 to 0907 in [`docs/decisions`](../decisions/README.md).
 
 Merging upstream: see [merging-upstream.md](merging-upstream.md).
 

@@ -27,7 +27,10 @@ This page covers:
    is unplugged at startup, a warning is logged and synchronization retries until it returns.
 3. It logs to `%ProgramData%\<identifier>\logs\speaker-volume-bridge.log.<date>` and keeps the
    newest 14 daily files. Its own lines record status transitions and the pipe and speaker-address
-   events of ADR 0905, with known request names only. Tray connections are logged at debug level
+   events of ADR 0905, with known request names only. Each runtime generation logs its start, and
+   a settings save or reset from a tray logs the restart it causes. A session that finds another
+   device at the speaker's address, or loses the address the speaker's events go to, says so
+   before it reconnects (ADR 0907). Tray connections are logged at debug level
    only; each tray logs its own. They never include the configuration, device ids, speaker ids or
    text a tray sent. The runtime's reconnect warnings,
    shared with the desktop app, quote the failed request, which includes the speaker's address.

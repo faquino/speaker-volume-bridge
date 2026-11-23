@@ -103,6 +103,23 @@ This is the output of `git diff --diff-filter=M --name-only upstream/develop...H
   - Check: if upstream changes how the speaker is resolved, the session still learns the address
     the speaker answered at and passes it to `address::remember`. The test
     `a_speaker_found_at_a_new_address_is_saved_without_a_restart` must pass.
+  - Fork, session checks from `src-tauri/src/runtime/session_check.rs`
+    ([ADR 0907](../decisions/0907-session-speaker-identity-and-callback.md)):
+    - `mod session_check;`, and the "runtime generation started" line in `RuntimeManager::restart`;
+    - in `run_session`, the `SpeakerIdentity` built after the synchronizer and passed to
+      `DeviceSonosPort`, and the `CallbackRoute` built after the listener;
+    - in the event loop, `route.ensure` at the top of the health branch, an idle branch on
+      `identity.next_at()`, a guard on the renewal branch so that a new SUBSCRIBE waits for a key
+      gesture to be sent, `renew_at = Instant::now()` after a refused renewal, and
+      `session_check::may_subscribe` before a SUBSCRIBE after a lost subscription;
+    - `DeviceSonosPort` has an `identity` field: `before_request` before each request,
+      `after_read` after a read;
+    - `From<IntegrationError> for RuntimeError` maps the port's `OTHER_SPEAKER` error to
+      `SonosUnavailable`.
+  - Check: every speaker read and write a session makes still goes through `DeviceSonosPort`; GENA
+    requests do not. If upstream adds another read or write path from `run_session`, it calls
+    `identity.before_request` first; another SUBSCRIBE path calls `session_check::may_subscribe`
+    first. The tests in `runtime::lifecycle::tests` must pass.
   - Check: new code in these functions calls the `SyncHost` methods, not `AppHandle`, `Manager`
     or `tray::`. The compiler flags most of it. If upstream restructures either loop, keep the
     release before the next attempt or return, every SUBSCRIBE going through `trace.subscribe`,
@@ -255,8 +272,9 @@ This is the output of `git diff --diff-filter=M --name-only upstream/develop...H
 
 - `docs/architecture.md`, `docs/how-it-works.md`, `docs/state-machine.md` and `docs/development.md`
   - Fork: paragraphs on `SyncHost`, the machine service, the session gate, subscription release and
-    reconnect delays, log retention, the snap-back fix, and the saved speaker address and the
-    settings-window refresh (ADR 0905, in `architecture.md` and `how-it-works.md`).
+    reconnect delays, log retention, the snap-back fix, the saved speaker address and the
+    settings-window refresh (ADR 0905, in `architecture.md` and `how-it-works.md`), and the
+    session's speaker and callback checks (ADR 0907, in the same two files).
   - Check: each fork paragraph stays next to the upstream text it qualifies. If upstream rewrites
     that text, rewrite the fork paragraph against the new text.
 - `docs/decisions/0024-volume-gesture-settling.md`
@@ -441,6 +459,8 @@ changes what it decides or where its hooks sit:
   owns it, and section 3 of this page.
 - **The runtime lifecycle** (the supervisor or session loop, reconnect delays, subscriptions, or
   generations as in ADR 0007): [ADR 0904](../decisions/0904-reconnect-and-subscription-release.md),
+  [ADR 0907](../decisions/0907-session-speaker-identity-and-callback.md) if requests to the speaker
+  or new subscriptions change,
   and [ADR 0901](../decisions/0901-session-gated-runtime.md) if pausing or the generation reset
   changes.
 - **The Night Mode worker or its write gate** (ADR 0013): ADR 0901 for the paused ticks, ADR 0904

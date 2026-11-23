@@ -229,7 +229,11 @@ async fn save_configuration(
         .start_at_login;
     configuration.start_at_login = current_start;
     check(&configuration).map_err(|error| error.to_string())?;
-    commands::save_configuration_on(host, configuration, |_| Ok(())).await
+    let saved = commands::save_configuration_on(host, configuration, |_| Ok(())).await;
+    if saved.is_ok() {
+        tracing::info!("settings saved from a tray; synchronization restarted");
+    }
+    saved
 }
 
 /// Resetting keeps the speaker and the fixed output: without them the service
@@ -255,6 +259,7 @@ async fn reset_configuration(host: &ServiceHost) -> Result<crate::state::UiSnaps
         .save(&configuration)
         .map_err(|error| error.to_string())?;
     state.replace_configuration(configuration);
+    tracing::info!("settings reset; restarting synchronization");
     state.start_runtime(host.clone());
     drop(gate);
     commands::snapshot_of(state)

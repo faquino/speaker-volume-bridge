@@ -9,12 +9,15 @@
 Observed, not caused by this change:
 - In the 20 minutes or so of use after the router was replaced, the tester thought changes made
   in the Sonos app or with the speaker's buttons reached Windows a little later than before, and
-  was not sure. A possible cause, not checked: Windows may take a new router's network for a new
-  network, which starts as Public. The firewall rule covers only private and domain networks (ADR
-  0902), so the speaker's events would be dropped, and its changes would arrive with the health
-  read every 5 s. The status would still show synchronized, because the subscription itself
-  succeeds, and nothing in the log shows whether events arrive. Against it: with the firewall rule
-  turned off, the same tester once described the polling-only delay clearly, as 1 to 5 s.
+  was not sure. Checked on 2026-12-06: Windows had classified the new router's network as public,
+  and its firewall was on for public networks with no inbound action set, so inbound connections
+  are blocked by default. The only firewall rule for the program, as collected with the results,
+  covers private and domain networks (ADR 0902). So the speaker's events were most likely dropped,
+  and its changes arrived with the health read every 5 s. The status still showed synchronized,
+  because the subscription itself succeeds, and nothing in the log shows whether events arrive.
+  With the firewall rule turned off, the same tester once described the polling-only delay more
+  clearly, as 1 to 5 s. Not checked yet: that changes arrive at once again with the network set to
+  private.
 - The computer restarted while the new router was not yet set up like the old one. The service
   could not reach the speaker for 28 minutes, retrying at most every 32 s, also through a modern
   standby, until the computer shut down. On the next start, with the router set up, it

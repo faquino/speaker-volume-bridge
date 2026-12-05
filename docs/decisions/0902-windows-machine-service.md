@@ -281,6 +281,12 @@ the runtime still reads the speaker every 5 s, so changes made on the speaker ar
   `--install-service` could not start the service.
 - When the firewall rule could not be added, synchronization still works, but changes made on the
   speaker arrive late through polling.
+- The same happens on a network that Windows classifies as public, where the rule does not apply.
+  Windows usually classifies a network it has not seen before as public. On the target PC that
+  happened after the router was replaced. The status still shows synchronized. With fallback
+  polling off, nothing reads the speaker on a schedule, so changes made on it wait until something
+  else reads it, such as a reconnect. The fix is to set that network's profile type to private in
+  Windows' network settings. The rule stays off public networks.
 - Behavior on stop and reconnect is covered in
   [ADR 0904](0904-reconnect-and-subscription-release.md).
 - Hooks in upstream-owned files (`src-tauri/src/host.rs` and `src-tauri/src/machine_service/` are

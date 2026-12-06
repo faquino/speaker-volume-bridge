@@ -56,3 +56,5 @@ collide with upstream records.
 - [0906-live-diagnostics-input-format](0906-live-diagnostics-input-format.md)
 
 - [0907-session-speaker-identity-and-callback](0907-session-speaker-identity-and-callback.md)
+
+- [0908-speaker-zero-mute](0908-speaker-zero-mute.md)

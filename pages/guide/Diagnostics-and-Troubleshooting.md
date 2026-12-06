@@ -4,7 +4,7 @@ layout: guide
 
 # Diagnostics and troubleshooting
 
-Start on the **Diagnostics** page. It shows the connection label, selected speaker, speaker volume, speaker input format when available (read again every few seconds while the page is open), selected computer output, output volume, mute state, and speaker-search result.
+Start on the **Diagnostics** page. It shows the connection label, selected speaker, speaker volume, speaker input format when available (read again every few seconds while the page is open), selected computer output, output volume, the speaker's mute state, and speaker-search result. **Mute** shows **On** when the speaker is not muted; while the computer volume is changing it briefly shows the computer's mute instead. So with Windows 11 at 0%, it can show **Muted** and then **On** about half a second later while the computer stays muted: the speaker at volume 0 is left unmuted.
 
 ## If disabling Start at login reports Operation not permitted on macOS
 
@@ -48,7 +48,7 @@ On Ubuntu, a missing `pactl` command or unavailable PulseAudio-compatible servic
 - Confirm that **Two-way synchronization** is enabled.
 - Confirm that the local output allows software volume changes.
 - Keep fallback checking enabled in case Sonos event callbacks are blocked.
-- **Two-way synchronization** also applies confirmed Sonos mute state to the computer in v{{ site.data.release.version }}. **Synchronize mute** controls ordinary computer-to-Sonos mute commands.
+- **Two-way synchronization** also applies confirmed Sonos mute state to the computer in v{{ site.data.release.version }}. **Synchronize mute** controls ordinary computer-to-Sonos mute commands. While the speaker volume is 0, the speaker's mute is not applied to the computer, and the computer's mute is not sent: with **Synchronize mute** or **Mute speaker at zero volume** on, a computer change there unmutes the speaker, except that **Mute speaker at zero volume** mutes it at computer 0%.
 
 ## If volume keeps changing after an adjustment
 

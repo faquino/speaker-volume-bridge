@@ -156,6 +156,7 @@ Synchronization direction is explicit:
 
 - Two-way mode (default): Sonos confirmation maps back to local output, unless the
   observed local volume already maps to the confirmed speaker volume, ignoring the cap.
+  At a confirmed speaker volume of 0 the observed local mute is kept (fork, ADR 0908).
 - One-way mode: local output remains authoritative; local values are pushed to Sonos.
 
 Both modes still enforce local intent deduplication and Sonos confirmation authority.
@@ -164,7 +165,9 @@ Both modes still enforce local intent deduplication and Sonos confirmation autho
 
 - `mapping`: `linear`, `cappedLinear`, or `piecewise`.
 - `maximumSonosVolume`: global safety cap before write.
-- `synchronizeMute` and `muteSpeakerAtZeroVolume`: mute behavior.
+- `synchronizeMute` and `muteSpeakerAtZeroVolume`: mute behavior. In this fork, mute is not
+  exchanged at speaker volume 0, except that `muteSpeakerAtZeroVolume` still mutes the speaker
+  at local 0% (ADR 0908).
 - `followDefaultAudioDevice` vs `fixedAudioDeviceId`: local endpoint selection.
 - `fallbackPolling`: event loss handling strategy.
 

@@ -8,7 +8,7 @@ The **Volume** page controls synchronization direction, safety limits, and how c
 
 ## Two-way synchronization
 
-When enabled, confirmed Sonos volume changes can update the computer output. On the first successful connection, Sonos state is applied locally.
+When enabled, confirmed Sonos volume changes can update the computer output. Confirmed Sonos mute is applied as well, except while the speaker volume is 0. On the first successful connection, Sonos state is applied locally.
 
 When disabled, the bridge runs computer to Sonos only. Sonos observations still confirm connection health, but they do not change the computer output. On the first successful connection, the computer state is sent to Sonos.
 
@@ -22,9 +22,13 @@ A computer-volume change at connection time remains expected with two-way synchr
 
 ## Mute speaker at zero volume
 
-When enabled, moving computer volume to 0% also mutes the speaker. Raising volume above zero allows it to be unmuted through normal synchronization, provided the computer itself is not muted.
+When enabled, moving computer volume to 0% also mutes the speaker. Raising the computer volume to a level that still maps to speaker volume 0 (1% with **Balanced**) unmutes the speaker. Above that, it is unmuted through normal synchronization, provided the computer itself is not muted.
 
-In v{{ site.data.release.version }}, this option also sends the computer's mute state with local changes even when **Synchronize mute** is off. Turn both options off to stop computer-to-Sonos mute commands. Sonos-to-computer mute follows **Two-way synchronization**. See [Devices](/guide/Devices.html).
+When disabled, the speaker is not muted at computer volumes that map to speaker volume 0, even when the computer mutes itself there, as Windows 11 may do. The difference matters on a speaker's own controls. Measured on a Sonos Ray: muted at volume 0, one touch of volume up jumps to 15 (the computer follows to 45% with **Balanced**); unmuted at 0, it steps to 2. With this option on, a touch of volume down at 0 unmutes the speaker, and it stays unmuted until the computer's volume or mute next changes.
+
+If the speaker is already muted at volume 0 when the app connects in two-way mode, for example after you turn this option off at 0, it stays muted until the computer's volume or mute next changes, provided **Synchronize mute** or this option is on. With both off, the app sends no mute at all, so unmute the speaker in the Sonos app; until then, two-way synchronization also mutes the computer once the speaker volume rises above 0.
+
+In v{{ site.data.release.version }}, this option also sends the computer's mute state with local changes even when **Synchronize mute** is off. Turn both options off to stop computer-to-Sonos mute commands. Sonos-to-computer mute follows **Two-way synchronization**, except while the speaker volume is 0. See [Devices](/guide/Devices.html).
 
 ## Highest speaker volume
 

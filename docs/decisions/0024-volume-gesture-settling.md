@@ -100,11 +100,12 @@ speaker at 9 and was then snapped back to 31, so slow key presses could not move
 past such values. Startup and every runtime restart corrected local volume the
 same way.
 
-A confirmation now carries the local volume observed with it. When that volume
+A confirmation now carries the local state observed with it. When its volume
 already maps to the confirmed speaker volume, ignoring the cap, the local volume
 is kept and only mute is applied. A different speaker volume, or an output that
 cannot be observed, still maps back through the curve. Because the comparison
-ignores the cap, a local volume above the cap is still corrected to it.
+ignores the cap, a local volume above the cap is still corrected to it. At speaker
+volume 0 the observed local mute is kept as well (ADR 0908).
 
 The coordinator regression replays slow key presses on the default curve and
 fails when the confirmation ignores the observed volume. Synchronizer tests cover

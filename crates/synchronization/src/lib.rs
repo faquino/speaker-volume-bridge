@@ -128,15 +128,17 @@ impl Synchronizer {
         self.state = SyncState::WaitingForSonosConfirmation;
         let mut effects = vec![Effect::RequestSonosVolume(desired)];
         if self.synchronize_mute || self.mute_at_zero_volume {
+            // Fork (ADR 0908): speaker volume 0 is already silent, so the
+            // computer's own mute is not sent there.
+            let muted = MuteState(
+                (local.muted.0 && desired.get() > 0)
+                    || (self.mute_at_zero_volume && local.volume.get() == 0),
+            );
             self.pending_mute = Some(PendingIntent::SetMute {
-                desired: MuteState(
-                    local.muted.0 || (self.mute_at_zero_volume && local.volume.get() == 0),
-                ),
+                desired: muted,
                 created_at_ms: at_ms,
             });
-            effects.push(Effect::RequestSonosMute(MuteState(
-                local.muted.0 || (self.mute_at_zero_volume && local.volume.get() == 0),
-            )));
+            effects.push(Effect::RequestSonosMute(muted));
         }
         Ok(effects)
     }
@@ -161,7 +163,12 @@ impl Synchronizer {
         if self.two_way_synchronization {
             Ok(vec![Effect::ApplyLocal(LocalAudioState {
                 volume: self.local_volume_for(volume, observed_local.map(|state| state.volume))?,
-                muted,
+                // Fork (ADR 0908): a speaker at volume 0 is silent either way,
+                // so the computer keeps its own mute there.
+                muted: match observed_local {
+                    Some(observed) if volume.get() == 0 => observed.muted,
+                    _ => muted,
+                },
             })])
         } else {
             Ok(vec![])

@@ -50,6 +50,12 @@ struct Persona {
     refuse_renewals: usize,
     /// The next description requests get no answer.
     refuse_gets: usize,
+    // Fork (ADR 0908): the speaker's mute, and where its events go.
+    muted: bool,
+    callback: Option<String>,
+    sid: Option<String>,
+    /// The last event sequence number sent for the current subscription.
+    seq: u32,
 }
 
 /// A speaker that answers just what a session needs, and records the requests.
@@ -89,6 +95,10 @@ impl RecordingSpeaker {
             granted: 300,
             refuse_renewals: 0,
             refuse_gets: 0,
+            muted: false,
+            callback: None,
+            sid: None,
+            seq: 0,
         }));
         let answering = Arc::clone(&persona);
         let held = held_replies.clone();
@@ -178,6 +188,75 @@ impl RecordingSpeaker {
         }
         panic!("{entry} never reached the speaker: {:?}", self.log());
     }
+
+    /// The speaker's (volume, muted).
+    fn state(&self) -> (u8, bool) {
+        let persona = self.persona.lock().unwrap();
+        (persona.volume, persona.muted)
+    }
+
+    /// The mute values written to the speaker, in order.
+    fn mute_writes(&self) -> Vec<String> {
+        self.log()
+            .into_iter()
+            .filter(|entry| entry.starts_with("POST SetMute"))
+            .collect()
+    }
+
+    /// Sends the speaker's volume and mute to the subscribed session, as a
+    /// Sonos speaker does after each change.
+    async fn notify(&self) {
+        let (callback, sid, seq, volume, muted) = {
+            let mut persona = self.persona.lock().unwrap();
+            persona.seq += 1;
+            (
+                persona.callback.clone().expect("nothing is subscribed"),
+                persona.sid.clone().expect("nothing is subscribed"),
+                persona.seq,
+                persona.volume,
+                u8::from(persona.muted),
+            )
+        };
+        let callback = url::Url::parse(&callback).unwrap();
+        let address = callback.socket_addrs(|| None).unwrap()[0];
+        let body = format!(
+            "<LastChange>&lt;Event&gt;&lt;InstanceID val=\"0\"&gt;&lt;Volume channel=\"Master\" val=\"{volume}\"/&gt;&lt;Mute channel=\"Master\" val=\"{muted}\"/&gt;&lt;/InstanceID&gt;&lt;/Event&gt;</LastChange>"
+        );
+        let request = format!(
+            "NOTIFY {} HTTP/1.1\r\nHOST: {address}\r\nCONTENT-TYPE: text/xml\r\nNT: upnp:event\r\nNTS: upnp:propchange\r\nSID: {sid}\r\nSEQ: {seq}\r\nContent-Length: {}\r\n\r\n{body}",
+            callback.path(),
+            body.len()
+        );
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        // The listener takes a notification from a single read.
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+
+    /// One touch of volume up, as measured on a Sonos Ray: muted, it unmutes
+    /// and jumps to 15; otherwise it steps up by 2.
+    async fn tap_up(&self) {
+        self.change(|persona| {
+            persona.volume = if persona.muted {
+                15
+            } else {
+                (persona.volume + 2).min(100)
+            };
+            persona.muted = false;
+        });
+        self.notify().await;
+    }
+
+    /// One touch of volume down: the speaker unmutes and steps down by 2.
+    async fn tap_down(&self) {
+        self.change(|persona| {
+            persona.volume = persona.volume.saturating_sub(2);
+            persona.muted = false;
+        });
+        self.notify().await;
+    }
 }
 
 fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
@@ -214,7 +293,7 @@ async fn answer(
     let method = head.split_whitespace().next().unwrap_or_default();
     let mut headers = String::new();
     let mut status = "200 OK";
-    let (udn, volume, granted) = {
+    let (udn, volume, muted, granted) = {
         let mut persona = persona.lock().unwrap();
         if method == "GET" && persona.refuse_gets > 0 {
             // The connection closes with no answer, as when the speaker is
@@ -231,40 +310,28 @@ async fn answer(
             persona.refuse_renewals -= 1;
             status = "412 Precondition Failed";
         }
-        (persona.udn.clone(), persona.volume, persona.granted)
+        (
+            persona.udn.clone(),
+            persona.volume,
+            persona.muted,
+            persona.granted,
+        )
     };
     let (entry, body) = match method {
         "GET" => ("GET".to_owned(), description(&udn)),
-        "POST" => {
-            let action = header(head, "SOAPACTION")
-                .and_then(|value| value.split_once('#'))
-                .map_or("", |(_, action)| action.trim_end_matches('"'));
-            let body = match action {
-                "GetVolume" => {
-                    format!("<Response><CurrentVolume>{volume}</CurrentVolume></Response>")
-                }
-                "GetMute" => "<Response><CurrentMute>0</CurrentMute></Response>".to_owned(),
-                _ => "<Response/>".to_owned(),
-            };
-            // A volume write takes effect, and the log shows its value.
-            let desired = request
-                .split_once("<DesiredVolume>")
-                .and_then(|(_, rest)| rest.split_once("</DesiredVolume>"))
-                .and_then(|(value, _)| value.trim().parse::<u8>().ok());
-            match (action, desired) {
-                ("SetVolume", Some(value)) => {
-                    persona.lock().unwrap().volume = value;
-                    (format!("POST SetVolume {value}"), body)
-                }
-                _ => (format!("POST {action}"), body),
-            }
-        }
+        "POST" => soap(&request, persona, volume, muted),
         "SUBSCRIBE" => {
-            let entry = if header(head, "CALLBACK").is_some() {
+            let entry = if let Some(callback) = header(head, "CALLBACK") {
                 let sid = format!(
                     "uuid:sub-{}",
                     subscriptions.fetch_add(1, Ordering::SeqCst) + 1
                 );
+                {
+                    let mut persona = persona.lock().unwrap();
+                    persona.callback = Some(callback.trim_matches(['<', '>']).to_owned());
+                    persona.sid = Some(sid.clone());
+                    persona.seq = 0;
+                }
                 headers = format!("SID: {sid}\r\nTIMEOUT: Second-{granted}\r\n");
                 format!("SUBSCRIBE {sid}")
             } else {
@@ -293,6 +360,40 @@ async fn answer(
     );
     stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await
+}
+
+/// Answers a SOAP action, and returns its log entry and response body. A
+/// volume or mute write takes effect, and the log shows its value.
+fn soap(request: &str, persona: &Mutex<Persona>, volume: u8, muted: bool) -> (String, String) {
+    let head = request.split("\r\n\r\n").next().unwrap_or_default();
+    let action = header(head, "SOAPACTION")
+        .and_then(|value| value.split_once('#'))
+        .map_or("", |(_, action)| action.trim_end_matches('"'));
+    let body = match action {
+        "GetVolume" => format!("<Response><CurrentVolume>{volume}</CurrentVolume></Response>"),
+        "GetMute" => format!(
+            "<Response><CurrentMute>{}</CurrentMute></Response>",
+            u8::from(muted)
+        ),
+        _ => "<Response/>".to_owned(),
+    };
+    let desired = |element: &str| {
+        request
+            .split_once(&format!("<{element}>"))
+            .and_then(|(_, rest)| rest.split_once(&format!("</{element}>")))
+            .and_then(|(value, _)| value.trim().parse::<u8>().ok())
+    };
+    match (action, desired("DesiredVolume"), desired("DesiredMute")) {
+        ("SetVolume", Some(value), _) => {
+            persona.lock().unwrap().volume = value;
+            (format!("POST SetVolume {value}"), body)
+        }
+        ("SetMute", _, Some(value)) => {
+            persona.lock().unwrap().muted = value == 1;
+            (format!("POST SetMute {value}"), body)
+        }
+        _ => (format!("POST {action}"), body),
+    }
 }
 
 fn description(udn: &str) -> String {
@@ -330,6 +431,30 @@ impl ScriptedAudio {
 
     fn new(volume: u8) -> Arc<Self> {
         Self::with(volume, false, false)
+    }
+
+    fn at(volume: u8, muted: bool) -> Arc<Self> {
+        let audio = Self::new(volume);
+        audio.state.lock().unwrap().muted = MuteState(muted);
+        audio
+    }
+
+    fn state(&self) -> LocalAudioState {
+        *self.state.lock().unwrap()
+    }
+
+    /// The user changes this output, and Windows reports volume and mute
+    /// in one callback, as when it mutes itself at 0.
+    fn user_sets(&self, volume: u8, muted: bool) {
+        let state = LocalAudioState {
+            volume: NormalizedVolume::new(volume).unwrap(),
+            muted: MuteState(muted),
+        };
+        *self.state.lock().unwrap() = state;
+        let _ = self.events.send(SystemAudioEvent::StateChanged {
+            state,
+            origin: LocalOrigin::User,
+        });
     }
 
     /// Its event stream is already closed, so its session ends at once.
@@ -1270,4 +1395,171 @@ async fn a_read_after_a_sleep_goes_on_when_its_check_gets_no_answer() {
     assert!(checked.is_some() && checked < read, "{since:?}");
     let seen = drain(&mut statuses);
     assert!(!seen.iter().any(|status| is_failure(status)), "{seen:?}");
+}
+
+// Fork (ADR 0908): a speaker at volume 0 is silent, so its mute is not
+// exchanged there. Windows 11 mutes its output by itself when the level
+// reaches 0, and a muted Sonos Ray jumps to 15 on one touch of volume up.
+
+fn local(volume: u8, muted: bool) -> LocalAudioState {
+    LocalAudioState {
+        volume: NormalizedVolume::new(volume).unwrap(),
+        muted: MuteState(muted),
+    }
+}
+
+/// The settings measured on the target PC: the Balanced curve, both
+/// directions, "Synchronize mute" on and "Mute speaker at zero volume" off.
+fn measured_settings(speaker: &RecordingSpeaker) -> AppConfiguration {
+    let defaults = AppConfiguration::default();
+    AppConfiguration {
+        mapping: defaults.mapping,
+        maximum_sonos_volume: defaults.maximum_sonos_volume,
+        synchronize_mute: true,
+        mute_speaker_at_zero_volume: false,
+        ..speaker.configuration()
+    }
+}
+
+/// Waits until the session has sent a computer change and read the speaker back.
+async fn settled(statuses: &mut Statuses) {
+    next_status(statuses, |status| status == "waitingForSonosConfirmation").await;
+    next_status(statuses, |status| status == "synchronized").await;
+}
+
+/// Waits until the session has taken the speaker's last event.
+async fn taken(statuses: &mut Statuses) {
+    next_status(statuses, |status| status == "synchronized").await;
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn windows_muting_itself_at_zero_leaves_the_speaker_unmuted() {
+    let speaker = RecordingSpeaker::start(5).await;
+    let configuration = measured_settings(&speaker);
+    let (host, mut statuses) = TestHost::new(configuration.clone());
+    let output = ScriptedAudio::new(20);
+    host.queue_audio(&output);
+    let (stop, supervisor) = host.supervise(configuration);
+    next_status(&mut statuses, |status| status == "synchronized").await;
+
+    // A volume key takes Windows to 0, and Windows mutes itself.
+    output.user_sets(0, true);
+    settled(&mut statuses).await;
+    assert_eq!(speaker.state(), (0, false));
+    assert_eq!(speaker.mute_writes(), ["POST SetMute 0"]);
+    // The settle read leaves Windows' own mute alone, and Diagnostics shows
+    // the speaker's.
+    assert_eq!(output.state(), local(0, true));
+    assert_eq!(output.writes(), 0);
+    assert_eq!(host.app_state().snapshot.lock().unwrap().muted, Some(false));
+    // So does the speaker's own event for the change.
+    speaker.notify().await;
+    taken(&mut statuses).await;
+    stop_supervisor(&stop, supervisor).await;
+    assert_eq!(output.state(), local(0, true));
+    assert_eq!(output.writes(), 0);
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn a_start_and_a_settings_restart_at_zero_keep_windows_mute() {
+    // (speaker muted, Windows muted), both at 0.
+    for (speaker_muted, windows_muted) in [(false, true), (true, false)] {
+        let speaker = RecordingSpeaker::start(0).await;
+        speaker.change(|persona| persona.muted = speaker_muted);
+        let (host, mut statuses) = TestHost::new(measured_settings(&speaker));
+        let output = ScriptedAudio::at(0, windows_muted);
+        host.queue_audio(&output);
+        host.queue_audio(&output);
+
+        host.app_state().start_runtime(host.clone());
+        next_status(&mut statuses, |status| status == "synchronized").await;
+        assert_eq!(output.state(), local(0, windows_muted));
+        // A settings save starts a new generation, which reads the speaker again.
+        host.app_state().start_runtime(host.clone());
+        next_status(&mut statuses, |status| status == "synchronized").await;
+        host.app_state().stop_runtime();
+
+        assert_eq!(output.state(), local(0, windows_muted));
+        assert_eq!(output.writes(), 0);
+        assert_eq!(speaker.state(), (0, speaker_muted));
+        assert!(speaker.mute_writes().is_empty(), "{:?}", speaker.log());
+    }
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn a_start_above_speaker_zero_still_takes_the_speakers_mute() {
+    let speaker = RecordingSpeaker::start(12).await;
+    speaker.change(|persona| persona.muted = true);
+    let configuration = measured_settings(&speaker);
+    let (host, mut statuses) = TestHost::new(configuration.clone());
+    let output = ScriptedAudio::new(40);
+    host.queue_audio(&output);
+    let (stop, supervisor) = host.supervise(configuration);
+    next_status(&mut statuses, |status| status == "synchronized").await;
+    stop_supervisor(&stop, supervisor).await;
+
+    assert_eq!(output.state(), local(40, true));
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn one_way_start_at_windows_zero_sends_an_unmuted_zero() {
+    let speaker = RecordingSpeaker::start(5).await;
+    let configuration = AppConfiguration {
+        two_way_synchronization: false,
+        ..measured_settings(&speaker)
+    };
+    let (host, mut statuses) = TestHost::new(configuration.clone());
+    let output = ScriptedAudio::at(0, true);
+    host.queue_audio(&output);
+    let (stop, supervisor) = host.supervise(configuration);
+
+    // The one-way start pushes the computer's state.
+    next_status(&mut statuses, |status| status == "synchronized").await;
+    assert_eq!(speaker.state(), (0, false));
+    assert_eq!(speaker.mute_writes(), ["POST SetMute 0"]);
+    // The speaker is not followed in one-way mode.
+    speaker.tap_up().await;
+    taken(&mut statuses).await;
+    stop_supervisor(&stop, supervisor).await;
+
+    assert_eq!(speaker.state(), (2, false));
+    assert_eq!(output.state(), local(0, true));
+    assert_eq!(output.writes(), 0);
+}
+
+#[cfg(not(feature = "ui-demo"))]
+#[tokio::test]
+async fn the_measured_ray_taps_at_zero_reach_windows() {
+    let speaker = RecordingSpeaker::start(5).await;
+    let configuration = measured_settings(&speaker);
+    let (host, mut statuses) = TestHost::new(configuration.clone());
+    let output = ScriptedAudio::new(20);
+    host.queue_audio(&output);
+    let (stop, supervisor) = host.supervise(configuration);
+    next_status(&mut statuses, |status| status == "synchronized").await;
+
+    // Windows to 0 with a key, then one touch of volume up on the Ray: its
+    // usual step, not its jump to 15.
+    output.user_sets(0, true);
+    settled(&mut statuses).await;
+    speaker.tap_up().await;
+    taken(&mut statuses).await;
+    assert_eq!(speaker.state(), (2, false));
+    assert_eq!(output.state(), local(8, false));
+
+    // Back to 0 with a key; a touch of volume down keeps Windows muted.
+    output.user_sets(0, true);
+    settled(&mut statuses).await;
+    let writes = output.writes();
+    speaker.tap_down().await;
+    taken(&mut statuses).await;
+    stop_supervisor(&stop, supervisor).await;
+
+    assert_eq!(speaker.state(), (0, false));
+    assert_eq!(output.state(), local(0, true));
+    assert_eq!(output.writes(), writes);
 }

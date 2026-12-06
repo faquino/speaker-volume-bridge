@@ -419,7 +419,7 @@ async fn one_way_sends_an_unmuted_zero_and_ignores_the_speaker() {
     coordinator.finish_local_adjustment().await.unwrap();
 
     let (volume, muted) = ray.tap_up();
-    coordinator.on_sonos_event(volume, muted).await.unwrap();
+    assert!(coordinator.on_sonos_event(volume, muted).await.unwrap());
     assert_eq!(windows.state(), local(0, true));
     // A new output at the same state is pushed again.
     coordinator

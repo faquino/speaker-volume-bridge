@@ -22,7 +22,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -413,6 +413,7 @@ struct ScriptedAudio {
     events: broadcast::Sender<SystemAudioEvent>,
     closed: bool,
     gate: Option<(Notify, Semaphore)>,
+    echo: AtomicBool,
 }
 
 impl ScriptedAudio {
@@ -426,6 +427,7 @@ impl ScriptedAudio {
             events: broadcast::channel(8).0,
             closed,
             gate: gated.then(|| (Notify::new(), Semaphore::new(0))),
+            echo: AtomicBool::new(false),
         })
     }
 
@@ -455,6 +457,33 @@ impl ScriptedAudio {
             state,
             origin: LocalOrigin::User,
         });
+    }
+
+    /// Report the session's own writes back as application events, as the
+    /// native adapters do.
+    fn echo_writes(&self) {
+        self.echo.store(true, Ordering::SeqCst);
+    }
+
+    fn echo(&self) {
+        if self.echo.load(Ordering::SeqCst) {
+            let state = *self.state.lock().unwrap();
+            let _ = self.events.send(SystemAudioEvent::StateChanged {
+                state,
+                origin: LocalOrigin::Application,
+            });
+        }
+    }
+
+    /// Wait until the session has taken every event this output sent.
+    async fn drained(&self) {
+        tokio::time::timeout(WAIT, async {
+            while !self.events.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the session never took the output's events");
     }
 
     /// Its event stream is already closed, so its session ends at once.
@@ -535,12 +564,14 @@ impl SystemAudioController for ScriptedAudio {
     ) -> Result<(), PlatformAudioError> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         self.state.lock().unwrap().volume = volume;
+        self.echo();
         Ok(())
     }
 
     async fn set_muted(&self, muted: bool, _: LocalOrigin) -> Result<(), PlatformAudioError> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         self.state.lock().unwrap().muted = MuteState(muted);
+        self.echo();
         Ok(())
     }
 
@@ -1538,6 +1569,7 @@ async fn the_measured_ray_taps_at_zero_reach_windows() {
     let configuration = measured_settings(&speaker);
     let (host, mut statuses) = TestHost::new(configuration.clone());
     let output = ScriptedAudio::new(20);
+    output.echo_writes();
     host.queue_audio(&output);
     let (stop, supervisor) = host.supervise(configuration);
     next_status(&mut statuses, |status| status == "synchronized").await;
@@ -1551,7 +1583,9 @@ async fn the_measured_ray_taps_at_zero_reach_windows() {
     assert_eq!(speaker.state(), (2, false));
     assert_eq!(output.state(), local(8, false));
 
-    // Back to 0 with a key; a touch of volume down keeps Windows muted.
+    // Back to 0 with a key, after the session has seen its own write, so the
+    // key arrives as a mute change; a touch of volume down keeps Windows muted.
+    output.drained().await;
     output.user_sets(0, true);
     settled(&mut statuses).await;
     let writes = output.writes();

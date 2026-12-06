@@ -22,8 +22,8 @@ pub enum SyncEvent {
         volume: SonosVolume,
         muted: MuteState,
         source: SonosObservationSource,
-        /// Local volume read with this confirmation, when the output can be observed.
-        observed_local: Option<NormalizedVolume>,
+        /// Local state read with this confirmation, when the output can be observed.
+        observed_local: Option<LocalAudioState>,
         at_ms: u64,
     },
     ConnectionLost,
@@ -145,7 +145,7 @@ impl Synchronizer {
         &mut self,
         volume: SonosVolume,
         muted: MuteState,
-        observed_local: Option<NormalizedVolume>,
+        observed_local: Option<LocalAudioState>,
         at_ms: u64,
     ) -> Result<Vec<Effect>, MappingError> {
         let revision = self.confirmed.map_or(1, |last| last.revision + 1);
@@ -160,7 +160,7 @@ impl Synchronizer {
         self.state = SyncState::Synchronized;
         if self.two_way_synchronization {
             Ok(vec![Effect::ApplyLocal(LocalAudioState {
-                volume: self.local_volume_for(volume, observed_local)?,
+                volume: self.local_volume_for(volume, observed_local.map(|state| state.volume))?,
                 muted,
             })])
         } else {
@@ -340,7 +340,7 @@ mod tests {
                     volume: s(volume),
                     muted: MuteState(muted),
                     source: SonosObservationSource::ExplicitRead,
-                    observed_local: observed_local.map(v),
+                    observed_local: observed_local.map(local),
                     at_ms: 1,
                 })
                 .unwrap()
@@ -367,7 +367,7 @@ mod tests {
                 volume: s(55),
                 muted: MuteState(false),
                 source: SonosObservationSource::ExplicitRead,
-                observed_local: Some(v(80)),
+                observed_local: Some(local(80)),
                 at_ms: 1,
             })
             .unwrap();

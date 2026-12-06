@@ -16,8 +16,8 @@ Observed, not caused by this change:
   and its changes arrived with the health read every 5 s. The status still showed synchronized,
   because the subscription itself succeeds, and nothing in the log shows whether events arrive.
   With the firewall rule turned off, the same tester once described the polling-only delay more
-  clearly, as 1 to 5 s. Not checked yet: that changes arrive at once again with the network set to
-  private.
+  clearly, as 1 to 5 s. Later on 2026-12-06 the tester set the network to private, and changes made
+  on the speaker then reached Windows almost at once.
 - The computer restarted while the new router was not yet set up like the old one. The service
   could not reach the speaker for 28 minutes, retrying at most every 32 s, also through a modern
   standby, until the computer shut down. On the next start, with the router set up, it

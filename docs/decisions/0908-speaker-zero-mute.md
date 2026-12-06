@@ -23,8 +23,8 @@ mute** on, the Balanced curve):
   - A touch of volume down while muted at 0 unmutes it, and two-way synchronization copied that
     unmute to Windows: Windows stayed at 0 but lost its mute icon.
 - The Windows endpoint volume does not attenuate the optical stream (spike check G2), so the
-  speaker volume is the only thing that silences it. At speaker volume 0 the speaker is already
-  silent, and its mute adds nothing audible.
+  Windows level cannot silence it; whether Windows' mute does is open (verification matrix K13).
+  At speaker volume 0 the speaker is assumed silent, and its mute adds nothing audible.
 
 Turning **Synchronize mute** off does not help: in two-way mode every confirmation still applied
 the speaker's mute to the computer (documented upstream in the guide's Devices page), so Windows'
@@ -109,11 +109,14 @@ part still uses only its volume (ADR 0024's fork section).
   changes. That covers a speaker left so by an earlier build, by the Sonos app, or by switching
   **Mute speaker at zero volume** while at 0. A one-way start corrects it at once, because it
   sends the computer's state. Both corrections need **Synchronize mute** or **Mute speaker at zero
-  volume** on. With both off no mute is ever sent: the speaker stays muted until the Sonos app
-  unmutes it, and in two-way mode the computer is muted as well once the speaker rises above 0.
+  volume** on. With both off no mute is ever sent: the speaker stays muted until the Sonos app or
+  its own controls unmute it (one touch on the Ray does). If the computer raises the speaker volume
+  first, two-way mode then mutes the computer as well, assuming `SetVolume` leaves the speaker's
+  mute alone (unchecked, see Rejected).
 - **Diagnostics "Mute"** shows the speaker's mute after each read and the computer's while a change
-  is in progress. At Windows 0 it shows "Muted", then "On" about 0.5 s later, while Windows shows
-  muted. Labelling the row "Speaker mute" is a possible follow-up.
+  is in progress. Expected with **Mute speaker at zero volume** off (K1, pending): at Windows 0 it
+  shows "Muted", then "On" about 0.5 s later, while Windows shows muted. Labelling the row "Speaker
+  mute" is a possible follow-up.
 - **Raising a muted computer from 0 without unmuting it**, if some control allows it: the volume
   request reaches the speaker one round trip before the mute request. A short burst is possible
   if Windows' mute does not silence the optical stream. Not mitigated (see Rejected).

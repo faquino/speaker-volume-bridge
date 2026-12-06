@@ -165,9 +165,10 @@ Both modes still enforce local intent deduplication and Sonos confirmation autho
 
 - `mapping`: `linear`, `cappedLinear`, or `piecewise`.
 - `maximumSonosVolume`: global safety cap before write.
-- `synchronizeMute` and `muteSpeakerAtZeroVolume`: mute behavior. In this fork, mute is not
-  exchanged at speaker volume 0, except that `muteSpeakerAtZeroVolume` still mutes the speaker
-  at local 0% (ADR 0908).
+- `synchronizeMute` and `muteSpeakerAtZeroVolume`: mute behavior. In this fork, the local mute
+  is not forwarded at speaker volume 0: a mute request sent there says mute off, except that
+  `muteSpeakerAtZeroVolume` still mutes at local 0%. In two-way mode a confirmed speaker volume
+  of 0 keeps the local mute (ADR 0908).
 - `followDefaultAudioDevice` vs `fixedAudioDeviceId`: local endpoint selection.
 - `fallbackPolling`: event loss handling strategy.
 

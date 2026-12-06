@@ -147,7 +147,8 @@ do not create write loops.
 
 - `twoWaySynchronization`: controls direction mode.
 - `synchronizeMute`: includes mute as part of local intent application; in this fork,
-  not at a local volume that maps to speaker volume 0 (ADR 0908).
+  at a local volume that maps to speaker volume 0 it requests mute off instead of the
+  local mute (ADR 0908).
 - `muteSpeakerAtZeroVolume`: forces muted state at local zero volume.
 - `mapping`: `linear`, `cappedLinear`, or `piecewise`.
 - `maximumSonosVolume`: global cap on Sonos target.

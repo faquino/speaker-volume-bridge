@@ -26,9 +26,9 @@ When enabled, moving computer volume to 0% also mutes the speaker. Raising the c
 
 When disabled, the speaker is not muted at computer volumes that map to speaker volume 0, even when the computer mutes itself there, as Windows 11 may do. The difference matters on a speaker's own controls. Measured on a Sonos Ray: muted at volume 0, one touch of volume up jumps to 15 (the computer follows to 45% with **Balanced**); unmuted at 0, it steps to 2. With this option on, a touch of volume down at 0 unmutes the speaker, and it stays unmuted until the computer's volume or mute next changes.
 
-If the speaker is already muted at volume 0 when the app connects in two-way mode, for example after you turn this option off at 0, it stays muted until the computer's volume or mute next changes, provided **Synchronize mute** or this option is on. With both off, the app sends no mute at all, so unmute the speaker in the Sonos app; until then, two-way synchronization also mutes the computer once the speaker volume rises above 0.
+If the speaker is already muted at volume 0 when the app connects in two-way mode, for example after you turn this option off at 0, it stays muted until the computer's volume or mute next changes, provided **Synchronize mute** or this option is on. With both off, the app sends no mute at all, so unmute the speaker in the Sonos app or with the speaker's own controls. Until then, if the computer raises the speaker volume, two-way synchronization may also mute the computer.
 
-In v{{ site.data.release.version }}, this option also sends the computer's mute state with local changes even when **Synchronize mute** is off. Turn both options off to stop computer-to-Sonos mute commands. Sonos-to-computer mute follows **Two-way synchronization**, except while the speaker volume is 0. See [Devices](/guide/Devices.html).
+In v{{ site.data.release.version }}, this option also sends the computer's mute state with local changes even when **Synchronize mute** is off, except at computer volumes that map to speaker volume 0, as described above. Turn both options off to stop computer-to-Sonos mute commands. Sonos-to-computer mute follows **Two-way synchronization**, except while the speaker volume is 0. See [Devices](/guide/Devices.html).
 
 ## Highest speaker volume
 

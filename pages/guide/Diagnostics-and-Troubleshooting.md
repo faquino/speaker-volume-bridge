@@ -4,7 +4,7 @@ layout: guide
 
 # Diagnostics and troubleshooting
 
-Start on the **Diagnostics** page. It shows the connection label, selected speaker, speaker volume, speaker input format when available (read again every few seconds while the page is open), selected computer output, output volume, the speaker's mute state, and speaker-search result. **Mute** shows **On** when the speaker is not muted; while the computer volume is changing it briefly shows the computer's mute instead. So with Windows 11 at 0%, it can show **Muted** and then **On** about half a second later while the computer stays muted: the speaker at volume 0 is left unmuted.
+Start on the **Diagnostics** page. It shows the connection label, selected speaker, speaker volume, speaker input format when available (read again every few seconds while the page is open), selected computer output, output volume, the speaker's mute state, and speaker-search result. **Mute** shows **On** when the speaker is not muted; while the computer volume is changing it briefly shows the computer's mute instead. So with Windows 11 at 0%, **Synchronize mute** on and **Mute speaker at zero volume** off, it can show **Muted** and then **On** about half a second later while the computer stays muted: the speaker at volume 0 is left unmuted.
 
 ## If disabling Start at login reports Operation not permitted on macOS
 

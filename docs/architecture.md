@@ -119,6 +119,13 @@ A session that finds the selected speaker at a new address saves that address, w
 new generation (`src-tauri/src/runtime/address.rs`). Later connections and speaker reads then go
 straight to it. See [ADR 0905](decisions/0905-speaker-address-and-pipe-flow.md).
 
+While a session runs, its speaker port checks that the selected speaker still answers at that
+address: once a minute, after the computer was away, and after a read that shows a change, before
+the read is used. The session also checks that its event listener's address is still this
+computer's. Either change ends the session, and the supervisor finds the speaker again
+(`src-tauri/src/runtime/session_check.rs`). See
+[ADR 0907](decisions/0907-session-speaker-identity-and-callback.md).
+
 ## State and direction behavior
 
 There are three related layers of state:

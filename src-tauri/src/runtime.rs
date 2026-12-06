@@ -41,6 +41,7 @@ use url::Url;
 
 pub(crate) mod address;
 mod lifecycle;
+mod session_check;
 
 const SONOS_TIMEOUT: Duration = Duration::from_secs(3);
 #[cfg(not(feature = "ui-demo"))]
@@ -317,6 +318,7 @@ impl RuntimeManager {
             if let Ok(mut current) = snapshot.lock() {
                 current.runtime_generation = generation;
             }
+            tracing::info!(generation, "runtime generation started");
             tauri::async_runtime::spawn(run_supervisor(
                 configuration,
                 snapshot,
@@ -425,9 +427,15 @@ async fn run_session<H: SyncHost>(
         configuration.mute_speaker_at_zero_volume,
     )
     .map_err(|error| RuntimeError::Integration(error.to_string()))?;
+    let identity = session_check::SpeakerIdentity::new(
+        client.clone(),
+        found.location.clone(),
+        device.id.clone(),
+    );
     let sonos = DeviceSonosPort {
         client: client.clone(),
         device: device.clone(),
+        identity: Arc::clone(&identity),
     };
     let local = DeviceAudioPort(Arc::clone(&audio));
     let mut coordinator = Coordinator::new(machine, sonos, local, SynchronizationPolicy::default());
@@ -482,6 +490,7 @@ async fn run_session<H: SyncHost>(
         .await
         .map_err(|_| RuntimeError::SonosUnavailable)?;
     tracing::info!("started local Sonos event listener");
+    let route = session_check::CallbackRoute::new(peer, bind.ip());
     let gena =
         GenaClient::new(SONOS_TIMEOUT, 64 * 1024).map_err(|_| RuntimeError::SonosUnavailable)?;
     let mut subscription = trace
@@ -584,7 +593,8 @@ async fn run_session<H: SyncHost>(
                 }
                 Ok(SystemAudioEvent::DeviceUnavailable { .. }) | Err(_) => return Err(RuntimeError::Local(PlatformAudioError::DeviceUnavailable)),
             },
-            () = sleep_until(renew_at) => {
+            // A new subscription waits for a key gesture to be sent (ADR 0907).
+            () = sleep_until(renew_at), if subscription.is_some() || (local_deadline.is_none() && settling_deadline.is_none()) => {
                 if let Some(current) = subscription.as_ref() {
                     if let Ok(next) = gena.renew(&device, current, REQUESTED_SUBSCRIPTION).await {
                         listener.set_subscription(&next);
@@ -594,14 +604,20 @@ async fn run_session<H: SyncHost>(
                         subscription = None;
                         coordinator.on_subscription_lost();
                         update_snapshot(snapshot, app, generation, UiStatus::SubscriptionDegraded, None);
-                        renew_at = Instant::now() + Duration::from_secs(5);
+                        renew_at = Instant::now();
                     }
-                } else {
+                } else if session_check::may_subscribe(&identity, &route).await? {
                     subscription = trace.subscribe(&gena, &device, listener.callback_url(), REQUESTED_SUBSCRIPTION).await;
                     if let Some(next) = subscription.as_ref() { listener.set_subscription(next); renew_at = renewal_at(next); } else { renew_at = Instant::now() + Duration::from_secs(5); }
+                } else {
+                    renew_at = Instant::now() + Duration::from_secs(5);
                 }
             }
+            () = sleep_until(identity.next_at()) => {
+                session_check::when_idle(&identity, &route, local_deadline.is_none() && settling_deadline.is_none()).await?;
+            }
             () = sleep_until(health_at), if configuration.fallback_polling => {
+                route.ensure(local_deadline.is_none() && settling_deadline.is_none()).await?;
                 // A fixed deadline cannot be starved by unrelated audio/events.
                 reconcile_session_observations(&mut listener, &mut coordinator, audio.as_ref(), SessionObservation::HealthRead,
                     subscription.is_some(), configuration.fallback_polling,
@@ -940,11 +956,13 @@ fn create_audio(
 struct DeviceSonosPort {
     client: SonosClient,
     device: SonosDevice,
+    identity: Arc<session_check::SpeakerIdentity>,
 }
 #[async_trait]
 impl SonosPort for DeviceSonosPort {
     async fn current_state(&self) -> Result<(SonosVolume, MuteState), IntegrationError> {
-        Ok((
+        self.identity.before_request().await?;
+        let state = (
             self.client
                 .get_volume(&self.device)
                 .await
@@ -953,15 +971,19 @@ impl SonosPort for DeviceSonosPort {
                 .get_mute(&self.device)
                 .await
                 .map_err(|error| IntegrationError::Sonos(error.to_string()))?,
-        ))
+        );
+        self.identity.after_read(state).await?;
+        Ok(state)
     }
     async fn set_volume(&self, volume: SonosVolume) -> Result<(), IntegrationError> {
+        self.identity.before_request().await?;
         self.client
             .set_volume(&self.device, volume)
             .await
             .map_err(|error| IntegrationError::Sonos(error.to_string()))
     }
     async fn set_mute(&self, muted: MuteState) -> Result<(), IntegrationError> {
+        self.identity.before_request().await?;
         self.client
             .set_mute(&self.device, muted)
             .await
@@ -1034,7 +1056,12 @@ pub(crate) enum RuntimeError {
 }
 impl From<IntegrationError> for RuntimeError {
     fn from(value: IntegrationError) -> Self {
-        Self::Integration(value.to_string())
+        match value {
+            IntegrationError::Sonos(message) if message == session_check::OTHER_SPEAKER => {
+                Self::SonosUnavailable
+            }
+            value => Self::Integration(value.to_string()),
+        }
     }
 }
 

@@ -27,7 +27,10 @@ This page covers:
    is unplugged at startup, a warning is logged and synchronization retries until it returns.
 3. It logs to `%ProgramData%\<identifier>\logs\speaker-volume-bridge.log.<date>` and keeps the
    newest 14 daily files. Its own lines record status transitions and the pipe and speaker-address
-   events of ADR 0905, with known request names only. Tray connections are logged at debug level
+   events of ADR 0905, with known request names only. Each runtime generation logs its start, and
+   a settings save or reset from a tray logs the restart it causes. A session that finds another
+   device at the speaker's address, or loses the address the speaker's events go to, says so
+   before it reconnects (ADR 0907). Tray connections are logged at debug level
    only; each tray logs its own. They never include the configuration, device ids, speaker ids or
    text a tray sent. The runtime's reconnect warnings,
    shared with the desktop app, quote the failed request, which includes the speaker's address.
@@ -272,3 +275,23 @@ icacls "$env:ProgramData\<identifier>" /grant "*S-1-5-19:(OI)(CI)M"
 
 LocalService also cannot create a firewall rule. Without one, speaker events do not arrive and the
 5 s fallback polling keeps synchronization going (spike G6).
+
+## Changes made on the speaker arrive late
+
+The firewall rule covers only private and domain networks. On a network that Windows classifies as
+public, the speaker's events are dropped. With fallback polling on, changes made in the Sonos app
+or with the speaker's buttons then arrive within 5 s instead of at once. The status still shows
+synchronized. Windows usually classifies a network it has not seen before as public, for example
+after a router replacement.
+
+Check the network's profile and the firewall rule:
+
+```powershell
+Get-NetConnectionProfile | Format-List Name, InterfaceAlias, NetworkCategory
+Get-NetFirewallApplicationFilter | Where-Object Program -like '*oas-volume-bridge.exe' |
+    Get-NetFirewallRule | Format-Table DisplayName, Enabled, Action, Profile
+```
+
+If `NetworkCategory` is `Public` on the network the speaker is on, set it to private in Settings >
+Network & internet > Ethernet (or Wi-Fi) > Network profile type. A change in the Sonos app should
+then reach Windows at once, without restarting the service.

@@ -103,8 +103,11 @@ drops that subscription when it expires.
   the device a new ID, the service retries until a tray saves the new one.
 - **Speaker identity.** The speaker's identity is not rechecked before a new SUBSCRIBE after a lost
   subscription. With fallback polling on, the default, a failing read ends the session first.
+  Addressed by [ADR 0907](0907-session-speaker-identity-and-callback.md), which also checks it
+  during the session.
 - **PC address.** If the PC's own address changes, the event callback goes stale. Fallback polling
-  keeps synchronization going in the meantime.
+  keeps synchronization going in the meantime. Addressed by
+  [ADR 0907](0907-session-speaker-identity-and-callback.md).
 - **Fixed output.** A Fixed output has no device-arrival notification, so a replug is noticed at the
   next attempt.
 

@@ -22,11 +22,21 @@
 # and the hook inherit the token. That removal cannot be undone, so the test
 # runs in a child process and the caller's shell keeps its privileges.
 param(
-    [string]$MakeNsis = "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe",
+    [string]$MakeNsis,
     [string]$Hooks,
     [switch]$InChild
 )
 $ErrorActionPreference = 'Stop'
+# The NSIS that the Tauri CLI downloaded. Its folder was "NSIS" and now carries
+# the version, as in "NSIS-3.13"; take the newest.
+if (-not $MakeNsis) {
+    $found = Get-ChildItem -Path "$env:LOCALAPPDATA/tauri" -Directory -Filter 'NSIS*' -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending |
+        ForEach-Object { Join-Path $_.FullName 'makensis.exe' } |
+        Where-Object { Test-Path -LiteralPath $_ } |
+        Select-Object -First 1
+    $MakeNsis = if ($found) { $found } else { "$env:LOCALAPPDATA/tauri/NSIS/makensis.exe" }
+}
 if (-not $InChild) {
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-InChild', '-MakeNsis', $MakeNsis)
     if ($Hooks) { $arguments += @('-Hooks', $Hooks) }

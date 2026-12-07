@@ -242,6 +242,17 @@ This is the output of `git diff --diff-filter=M --name-only upstream/develop...H
   - Check: if upstream changes how the mute request is built, how two-way confirmation applies
     mute, or the mute settings, keep both rules and run the three test files. A new mute source
     (another setting or platform rule) must still leave mute alone at speaker volume 0.
+- `crates/domain/src/audio.rs` and `crates/domain/src/mapping.rs`
+  - Fork: the range check on stored volumes. It has no fork ADR: it restores the 0..=100 rule the
+    types already state. `NormalizedVolume` and `SonosVolume` deserialize through `new`
+    (`serde(try_from = "u8", into = "u8")` in place of `serde(transparent)`), so a volume above 100
+    in a configuration file or a pipe request is a read error. Before, such a curve point or
+    `capped_linear` maximum passed `VolumeMapping::validate` and `VolumeMapping::to_sonos`
+    panicked, which ends the machine service. `to_sonos` now returns an error instead of calling
+    `expect`. Tests: `regression_a_stored_volume_above_100_is_refused` (domain) and
+    `regression_a_stored_mapping_above_100_is_refused_not_a_panic` (`src-tauri/src/config.rs`).
+  - Check: both types still refuse a value above 100 when deserialized, also a volume type that
+    upstream adds. If upstream adds the range check itself, take upstream's and keep the tests.
 - `crates/sonos/src/client.rs`
   - Fork: `Deserialize` on `FeatureAvailability`, `SpeakerCapabilities` and `SpeakerSettings`, so a
     tray can read them from the pipe.
@@ -287,7 +298,8 @@ This is the output of `git diff --diff-filter=M --name-only upstream/develop...H
   - Fork: paragraphs on `SyncHost`, the machine service, the session gate, subscription release and
     reconnect delays, log retention, the snap-back fix, the saved speaker address and the
     settings-window refresh (ADR 0905, in `architecture.md` and `how-it-works.md`), the
-    session's speaker and callback checks (ADR 0907, in the same two files), and no mute exchange
+    session's speaker and callback checks (ADR 0907, in the same two files), the refusal of stored volumes above
+    100 (in the same two files), and no mute exchange
     at speaker volume 0 (ADR 0908, in `architecture.md`, `how-it-works.md` and
     `state-machine.md`).
   - Check: each fork paragraph stays next to the upstream text it qualifies. If upstream rewrites

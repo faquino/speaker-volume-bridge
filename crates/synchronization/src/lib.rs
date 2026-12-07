@@ -22,8 +22,8 @@ pub enum SyncEvent {
         volume: SonosVolume,
         muted: MuteState,
         source: SonosObservationSource,
-        /// Local volume read with this confirmation, when the output can be observed.
-        observed_local: Option<NormalizedVolume>,
+        /// Local state read with this confirmation, when the output can be observed.
+        observed_local: Option<LocalAudioState>,
         at_ms: u64,
     },
     ConnectionLost,
@@ -128,15 +128,17 @@ impl Synchronizer {
         self.state = SyncState::WaitingForSonosConfirmation;
         let mut effects = vec![Effect::RequestSonosVolume(desired)];
         if self.synchronize_mute || self.mute_at_zero_volume {
+            // Fork (ADR 0908): speaker volume 0 is already silent, so the
+            // computer's own mute is not sent there.
+            let muted = MuteState(
+                (local.muted.0 && desired.get() > 0)
+                    || (self.mute_at_zero_volume && local.volume.get() == 0),
+            );
             self.pending_mute = Some(PendingIntent::SetMute {
-                desired: MuteState(
-                    local.muted.0 || (self.mute_at_zero_volume && local.volume.get() == 0),
-                ),
+                desired: muted,
                 created_at_ms: at_ms,
             });
-            effects.push(Effect::RequestSonosMute(MuteState(
-                local.muted.0 || (self.mute_at_zero_volume && local.volume.get() == 0),
-            )));
+            effects.push(Effect::RequestSonosMute(muted));
         }
         Ok(effects)
     }
@@ -145,7 +147,7 @@ impl Synchronizer {
         &mut self,
         volume: SonosVolume,
         muted: MuteState,
-        observed_local: Option<NormalizedVolume>,
+        observed_local: Option<LocalAudioState>,
         at_ms: u64,
     ) -> Result<Vec<Effect>, MappingError> {
         let revision = self.confirmed.map_or(1, |last| last.revision + 1);
@@ -160,8 +162,13 @@ impl Synchronizer {
         self.state = SyncState::Synchronized;
         if self.two_way_synchronization {
             Ok(vec![Effect::ApplyLocal(LocalAudioState {
-                volume: self.local_volume_for(volume, observed_local)?,
-                muted,
+                volume: self.local_volume_for(volume, observed_local.map(|state| state.volume))?,
+                // Fork (ADR 0908): a speaker at volume 0 is silent either way,
+                // so the computer keeps its own mute there.
+                muted: match observed_local {
+                    Some(observed) if volume.get() == 0 => observed.muted,
+                    _ => muted,
+                },
             })])
         } else {
             Ok(vec![])
@@ -340,7 +347,7 @@ mod tests {
                     volume: s(volume),
                     muted: MuteState(muted),
                     source: SonosObservationSource::ExplicitRead,
-                    observed_local: observed_local.map(v),
+                    observed_local: observed_local.map(local),
                     at_ms: 1,
                 })
                 .unwrap()
@@ -367,7 +374,7 @@ mod tests {
                 volume: s(55),
                 muted: MuteState(false),
                 source: SonosObservationSource::ExplicitRead,
-                observed_local: Some(v(80)),
+                observed_local: Some(local(80)),
                 at_ms: 1,
             })
             .unwrap();

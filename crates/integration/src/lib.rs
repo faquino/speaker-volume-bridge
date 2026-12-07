@@ -218,7 +218,7 @@ impl<S: SonosPort, A: LocalAudioPort> Coordinator<S, A> {
                 volume,
                 muted,
                 source,
-                observed_local: baseline.map(|state| state.volume),
+                observed_local: baseline,
                 at_ms: now_ms(),
             })
             .await;
@@ -251,7 +251,7 @@ impl<S: SonosPort, A: LocalAudioPort> Coordinator<S, A> {
             volume,
             muted,
             source: SonosObservationSource::Event,
-            observed_local: baseline.map(|state| state.volume),
+            observed_local: baseline,
             at_ms: now_ms(),
         })
         .await?;

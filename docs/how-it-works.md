@@ -95,6 +95,15 @@ In both modes local volume changes are converted through the configured mapping 
 issued as pending Sonos intents. A newer local intent replaces older pending
 intents. Mute requests are always sent immediately.
 
+In this fork, mute is not exchanged at speaker volume 0, which is assumed to be
+silent. When a mute request is sent (`synchronizeMute` or `muteSpeakerAtZeroVolume`),
+a local volume that maps to speaker volume 0 requests mute off, unless
+`muteSpeakerAtZeroVolume` applies at local 0%. In two-way mode a confirmed speaker
+volume of 0 keeps the observed local mute. So where Windows mutes its output by itself
+at 0 (as Windows 11 did on the target PC), that mute no longer reaches the speaker, and
+a speaker mute or unmute at 0 no longer reaches the computer.
+See [ADR 0908](decisions/0908-speaker-zero-mute.md).
+
 ## Eventing and fallback
 
 The runtime uses GENA callbacks for prompt updates. Callback subscription is
@@ -137,7 +146,9 @@ do not create write loops.
 ## Configuration inputs that affect behavior
 
 - `twoWaySynchronization`: controls direction mode.
-- `synchronizeMute`: includes mute as part of local intent application.
+- `synchronizeMute`: includes mute as part of local intent application; in this fork,
+  at a local volume that maps to speaker volume 0 it requests mute off instead of the
+  local mute (ADR 0908).
 - `muteSpeakerAtZeroVolume`: forces muted state at local zero volume.
 - `mapping`: `linear`, `cappedLinear`, or `piecewise`.
 - `maximumSonosVolume`: global cap on Sonos target.

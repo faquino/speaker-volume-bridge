@@ -229,6 +229,19 @@ This is the output of `git diff --diff-filter=M --name-only upstream/develop...H
     upstream changes two-way confirmation or the mapping, the three tests must still pass. If
     upstream fixes the same bug its own way, take upstream's fix, keep the tests that still apply,
     and merge the ADR 0024 section into upstream's text.
+  - Fork: no mute exchange at speaker volume 0
+    ([ADR 0908](../decisions/0908-speaker-zero-mute.md)). `observed_local` is an
+    `Option<LocalAudioState>`, and the coordinator passes its whole `baseline`. In
+    `Synchronizer::handle_local` the mute request is
+    `(local.muted && desired > 0) || (mute_at_zero_volume && local.volume == 0)`, also for the
+    pending mute. In `handle_confirmed`, two-way `ApplyLocal` keeps the observed local mute when the
+    confirmed speaker volume is 0. Both are marked `Fork (ADR 0908)`. Tests:
+    `crates/synchronization/tests/speaker_zero_mute.rs`,
+    `crates/integration/tests/speaker_zero_mute.rs` and the ADR 0908 section of
+    `src-tauri/src/runtime/lifecycle/tests.rs`.
+  - Check: if upstream changes how the mute request is built, how two-way confirmation applies
+    mute, or the mute settings, keep both rules and run the three test files. A new mute source
+    (another setting or platform rule) must still leave mute alone at speaker volume 0.
 - `crates/sonos/src/client.rs`
   - Fork: `Deserialize` on `FeatureAvailability`, `SpeakerCapabilities` and `SpeakerSettings`, so a
     tray can read them from the pipe.
@@ -273,14 +286,24 @@ This is the output of `git diff --diff-filter=M --name-only upstream/develop...H
 - `docs/architecture.md`, `docs/how-it-works.md`, `docs/state-machine.md` and `docs/development.md`
   - Fork: paragraphs on `SyncHost`, the machine service, the session gate, subscription release and
     reconnect delays, log retention, the snap-back fix, the saved speaker address and the
-    settings-window refresh (ADR 0905, in `architecture.md` and `how-it-works.md`), and the
-    session's speaker and callback checks (ADR 0907, in the same two files).
+    settings-window refresh (ADR 0905, in `architecture.md` and `how-it-works.md`), the
+    session's speaker and callback checks (ADR 0907, in the same two files), and no mute exchange
+    at speaker volume 0 (ADR 0908, in `architecture.md`, `how-it-works.md` and
+    `state-machine.md`).
   - Check: each fork paragraph stays next to the upstream text it qualifies. If upstream rewrites
     that text, rewrite the fork paragraph against the new text.
 - `docs/decisions/0024-volume-gesture-settling.md`
-  - Fork: the section "Quantized confirmations keep the observed local volume" and the changed
-    sentence on mapping quantization.
+  - Fork: the section "Quantized confirmations keep the observed local volume" (with its ADR 0908
+    sentence) and the changed sentence on mapping quantization.
   - Check: as for the crates above.
+- `pages/guide/`
+  - Fork: `Diagnostics-and-Troubleshooting.md` (the speaker's volume dip when audio starts, the
+    live input format of ADR 0906, and the Mute row and mute at speaker volume 0 of ADR 0908);
+    `Speaker-Settings.md` (ADR 0906); `Devices.md`, `Volume-Settings.md` and `Settings.md`
+    (ADR 0908).
+  - Check: each fork sentence stays next to the upstream text it qualifies. Guide edits need no
+    regeneration: the Markdown alternates are built from `pages/*.html` only, and the sitemap lists
+    page addresses without dates.
 - `docs/decisions/README.md`
   - Fork: the "Fork decisions" section at the end.
   - Check: it stays last, after upstream's list.
@@ -470,6 +493,8 @@ changes what it decides or where its hooks sit:
   [ADR 0903](../decisions/0903-service-ipc-authorization.md) (forwarded commands, access levels,
   revisions), and the runbook.
 - **Logs:** ADR 0902 for the service's log location, ADR 0904 for retention, and the runbook.
+- **Mute policy or two-way confirmation** (the synchronizer's mute request, `ApplyLocal`, the mute
+  settings): [ADR 0908](../decisions/0908-speaker-zero-mute.md).
 - **The installer template or bundle settings:** ADR 0902 and the runbook's installer section.
 - **Upstream solves a problem the fork solves** (subscription release, reconnect delays, the
   snap-back), **or adds its own session or service handling.** Take upstream's version where it

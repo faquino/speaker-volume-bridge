@@ -16,7 +16,7 @@ If Settings shows **Sonos Volume Bridge is still running**, quit the old app and
 | --- | --- | --- |
 | Sonos speaker | None | The speaker controlled by the bridge |
 | Follow | Follow system output | Tracks the current default computer output |
-| Synchronize mute | On | Synchronizes mute when supported |
+| Synchronize mute | On | Synchronizes mute when supported, except at speaker volume 0 |
 | Two-way synchronization | On | Allows Sonos changes to update the computer |
 | Mute speaker at zero volume | Off | Treats zero computer volume as Sonos mute |
 | Highest speaker volume | 55% | Caps the level sent to Sonos |

@@ -11,11 +11,14 @@ mute** on, the Balanced curve):
 
 - Windows 11 mutes its output by itself when the level reaches 0, both with the volume keys and
   with the slider. **Mute speaker at zero volume** made no difference: the mute came from Windows.
+  Windows does not mute its output when two-way synchronization lowers the level to 0 to follow
+  the speaker (verification matrix K7, 2026-12-07).
 - The volume keys arrive as `User` events (spike check G3 in
   [the session 0 spike](../fork/session0-spike.md)). So Windows' own mute at 0 cannot be told apart
   from the mute key. Only the level tells them apart.
-- **Synchronize mute** forwarded that mute, so the Ray sat at volume 0 *and* muted, with its
-  green status light.
+- **Synchronize mute** forwarded that mute, so the Ray sat at volume 0 *and* muted. The Ray's
+  status light does not show that: it is green at volume 0 whether or not the Ray is muted
+  (verification matrix K1 and K10, 2026-12-07). The Sonos app shows the mute.
 - The Ray's firmware treats that state differently. Measured on the target PC:
   - One touch of volume up while muted at 0 unmutes it and jumps to 15. With Balanced, two-way
     synchronization then took Windows to 45%.
@@ -23,8 +26,9 @@ mute** on, the Balanced curve):
   - A touch of volume down while muted at 0 unmutes it, and two-way synchronization copied that
     unmute to Windows: Windows stayed at 0 but lost its mute icon.
 - The Windows endpoint volume does not attenuate the optical stream (spike check G2), so the
-  Windows level cannot silence it; whether Windows' mute does is open (verification matrix K13).
-  At speaker volume 0 the speaker is assumed silent, and its mute adds nothing audible.
+  Windows level cannot silence it. Windows' mute does not silence it either (verification matrix
+  K13, 2026-12-07). At speaker volume 0 the speaker is assumed silent, and its mute adds nothing
+  audible.
 
 Turning **Synchronize mute** off does not help: in two-way mode every confirmation still applied
 the speaker's mute to the computer (documented upstream in the guide's Devices page), so Windows'
@@ -93,9 +97,11 @@ part still uses only its volume (ADR 0024's fork section).
 **Behavior changes.**
 - At speaker volume 0, a mute or unmute from the Sonos app, or from a touch on the speaker, no
   longer reaches the computer, and the computer's mute no longer reaches the speaker.
-- Expected on the target PC (verification matrix K1-K4, pending): the keys or the slider to 0
-  leave the Ray at volume 0, not muted, with no green light, while Windows stays muted. One touch
-  of volume up gives Ray 2 and Windows 8%, unmuted. A touch of volume down at 0 changes nothing.
+- Confirmed on the target PC (verification matrix K1-K4, 2026-12-07): the keys or the slider to 0
+  leave the Ray at volume 0 and not muted, as the Sonos app shows, while Windows stays muted. One
+  touch of volume up gives Ray 2 and Windows 8%, unmuted. A touch of volume down at 0 changes
+  nothing. The Ray's status light cannot tell this from the earlier behavior: it is green at
+  volume 0 whether or not the Ray is muted.
 - With the highest speaker volume at 0%, the computer's mute is never sent, except through **Mute
   speaker at zero volume** at computer 0%.
 - With **Mute speaker at zero volume** on, the speaker is muted at computer 0% by choice, and the
@@ -105,8 +111,8 @@ part still uses only its volume (ADR 0024's fork section).
 
 **Known limits.**
 - **A speaker already at volume 0 and muted stays so** across a two-way start or a restart (a
-  settings save), with the green light and the jump to 15, until the computer's volume or mute next
-  changes. That covers a speaker left so by an earlier build, by the Sonos app, or by switching
+  settings save), with the jump to 15, until the computer's volume or mute next changes. That
+  covers a speaker left so by an earlier build, by the Sonos app, or by switching
   **Mute speaker at zero volume** while at 0. A one-way start corrects it at once, because it
   sends the computer's state. Both corrections need **Synchronize mute** or **Mute speaker at zero
   volume** on. With both off no mute is ever sent: the speaker stays muted until the Sonos app or
@@ -114,14 +120,18 @@ part still uses only its volume (ADR 0024's fork section).
   first, two-way mode then mutes the computer as well, assuming `SetVolume` leaves the speaker's
   mute alone (unchecked, see Rejected).
 - **Diagnostics "Mute"** shows the speaker's mute after each read and the computer's while a change
-  is in progress. Expected with **Mute speaker at zero volume** off (K1, pending): at Windows 0 it
-  shows "Muted", then "On" about 0.5 s later, while Windows shows muted. Labelling the row "Speaker
-  mute" is a possible follow-up.
+  is in progress. Expected with **Mute speaker at zero volume** off: at Windows 0 it shows "Muted",
+  then "On" about 0.5 s later, while Windows shows muted. Seen on the target PC (K1, 2026-12-07):
+  "On" while Windows showed muted; whether "Muted" showed first was not noted. Labelling the row
+  "Speaker mute" is a possible follow-up.
 - **Raising a muted computer from 0 without unmuting it**, if some control allows it: the volume
-  request reaches the speaker one round trip before the mute request. A short burst is possible
-  if Windows' mute does not silence the optical stream. Not mitigated (see Rejected).
+  request reaches the speaker one round trip before the mute request. A short burst is possible,
+  because Windows' mute does not silence the optical stream (K13). Not reproduced on the target
+  PC: the quick-settings slider and the Volume mixer both unmute Windows when raised from 0 (K8,
+  2026-12-07). Not mitigated (see Rejected).
 - **If Windows reports its mute one step before the level reaches 0**, the speaker is muted at
-  volume 1 and unmuted at 0 a moment later. The status light may flash green.
+  volume 1 and unmuted at 0 a moment later. Whether Windows does that was not determined: the
+  Ray's status light cannot show it, because it turns green at volume 0 anyway (K9, 2026-12-07).
 - **Assumption:** speaker volume 0 is silent. Measured on the Ray only.
 
 **Platforms.** The rules are platform-independent. Whether macOS or Ubuntu mute their output by

@@ -280,6 +280,34 @@ mod tests {
         configuration.night_mode_schedule.blocks[0].pop();
         assert!(configuration.validate().is_err());
     }
+    // Fork: a volume above 100 in the stored mapping passed validation and
+    // panicked in `VolumeMapping::to_sonos`, which ends the machine service.
+    #[test]
+    fn regression_a_stored_mapping_above_100_is_refused_not_a_panic() {
+        use speaker_volume_bridge_domain::NormalizedVolume;
+        let mappings = [
+            serde_json::json!({ "type": "piecewise", "points": [
+                { "local": 0, "sonos": 0 }, { "local": 100, "sonos": 200 }
+            ] }),
+            serde_json::json!({ "type": "capped_linear", "maximum": 101 }),
+        ];
+        for mapping in mappings {
+            let mut json = serde_json::to_value(AppConfiguration::default()).unwrap();
+            json["mapping"] = mapping.clone();
+            let stored = serde_json::from_value::<AppConfiguration>(json)
+                .map_err(ConfigError::from)
+                .and_then(|configuration| configuration.validate().map(|()| configuration));
+            if let Ok(configuration) = &stored {
+                let _ = configuration
+                    .mapping
+                    .to_sonos(NormalizedVolume::MAX, SonosVolume::MAX);
+            }
+            assert!(stored.is_err(), "{mapping}");
+        }
+        let mut json = serde_json::to_value(AppConfiguration::default()).unwrap();
+        json["maximumSonosVolume"] = 101.into();
+        assert!(serde_json::from_value::<AppConfiguration>(json).is_err());
+    }
 }
 
 #[cfg(test)]

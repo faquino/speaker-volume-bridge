@@ -150,7 +150,10 @@ do not create write loops.
   at a local volume that maps to speaker volume 0 it requests mute off instead of the
   local mute (ADR 0908).
 - `muteSpeakerAtZeroVolume`: forces muted state at local zero volume.
-- `mapping`: `linear`, `cappedLinear`, or `piecewise`.
+- `mapping`: `linear`, `capped_linear`, or `piecewise` (the stored `type`). In this fork, a
+  stored or received volume above 100, in a curve point, in the `capped_linear` maximum or in
+  `maximumSonosVolume`, is refused when the configuration is read. The file is then invalid, and
+  a save is refused.
 - `maximumSonosVolume`: global cap on Sonos target.
 - `followDefaultAudioDevice` vs `fixedAudioDeviceId`: output selection strategy.
 - `fallbackPolling`: enables fallback polling when callback-driven state is not

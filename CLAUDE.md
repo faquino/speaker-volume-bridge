@@ -71,7 +71,7 @@ Dependency direction is strictly inward; the crate names are `speaker-volume-bri
 
 | Crate / dir | Role | Depends on |
 |---|---|---|
-| `crates/domain` | Pure values and policies: volume mapping (`linear`/`cappedLinear`/`piecewise`), `SyncState`, night-schedule calendar math. No I/O, no Tauri. | jiff, serde |
+| `crates/domain` | Pure values and policies: volume mapping (`linear`/`capped_linear`/`piecewise`), `SyncState`, night-schedule calendar math. No I/O, no Tauri. | jiff, serde |
 | `crates/synchronization` | `Synchronizer`: the source-of-truth state machine. Consumes `SyncEvent` (LocalChanged, SonosConfirmed, ...) and returns `Effect`s. Pure, synchronous. | domain |
 | `crates/integration` | `Coordinator<S, A>`: async orchestration over the `SonosPort` and `LocalAudioPort` traits. Debounces local volume (45 ms), dedups Sonos writes, settles gestures (500 ms), tracks `Health` (Healthy / SubscriptionDegraded / PollingFallback). `night_mode` module holds the Night Mode controller. | domain, synchronization, tokio |
 | `crates/sonos` | Local UPnP client: SSDP discovery, SOAP RenderingControl, GENA subscribe/renew/unsubscribe, callback listener, XML parsing, per-model capability detection. `test-support` feature exposes mocks. | domain, reqwest, quick-xml |

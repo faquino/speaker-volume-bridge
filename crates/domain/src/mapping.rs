@@ -63,9 +63,10 @@ impl VolumeMapping {
             Self::CappedLinear { maximum } => scale(local.get(), maximum.get()),
             Self::Piecewise { points } => interpolate_forward(points, local.get()),
         };
-        Ok(SonosVolume::new(value)
-            .expect("interpolation is bounded")
-            .capped_at(cap))
+        // Fork: an error, not a panic, as in `to_local`.
+        SonosVolume::new(value)
+            .map(|volume| volume.capped_at(cap))
+            .map_err(|_| MappingError::NotMonotonic)
     }
 
     pub fn to_local(&self, sonos: SonosVolume) -> Result<NormalizedVolume, MappingError> {

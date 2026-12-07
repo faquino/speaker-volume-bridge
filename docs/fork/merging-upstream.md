@@ -253,6 +253,10 @@ This is the output of `git diff --diff-filter=M --name-only upstream/develop...H
     `regression_a_stored_mapping_above_100_is_refused_not_a_panic` (`src-tauri/src/config.rs`).
   - Check: both types still refuse a value above 100 when deserialized, also a volume type that
     upstream adds. If upstream adds the range check itself, take upstream's and keep the tests.
+- `crates/sonos/src/discovery.rs`
+  - Fork: `discovery_bind_addresses` uses `map_or_else` in place of `map(..).unwrap_or_default()`.
+    Clippy 1.100, which the fork's CI runs as stable, refuses the old form (`map_unwrap_or`).
+  - Check: take upstream's version if upstream changes these lines. The fork's CI must pass clippy.
 - `crates/sonos/src/client.rs`
   - Fork: `Deserialize` on `FeatureAvailability`, `SpeakerCapabilities` and `SpeakerSettings`, so a
     tray can read them from the pipe.
